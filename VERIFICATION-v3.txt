@@ -25,11 +25,29 @@ ColorYourKU v3 verification record
   참가자 조회(Turnstile 테스트 위젯) → 익명 질문/답변 → 작업 이력
 - 커밋 후보 파일 비밀키/민감 파일 검사: 발견 없음
 
+[D] 호스팅 Supabase 실행 검증 — 2026-12-23, coloryourku-production (hgcmzryqsjkjkiidfaie), 실제 신청자 0명·가상 입력만
+- migration 2개 원격 적용(db push --remote), 적용 후 상태: 테이블 9/RLS 9, 정책 3, 함수 31, SECURITY DEFINER 0,
+  anon/authenticated 함수 실행 0·쓰기 권한 0, 공개 토글 3개 OFF
+- Edge Functions 4개 배포(v3): verify_jwt 공개 3개 false / saeteo-admin true
+- 관리자 API: 토큰 없음·위조 서명·만료·형식 오류·publishable key Bearer → 모두 401, 데이터 없음
+- 공개 API 3개: 비허용 Origin·Origin 없음 403(ACAO 없음, 호스팅 게이트웨이는 '*'를 붙이지 않음), GET 405, text/plain 415,
+  큰 본문 413, 깨진 JSON 400, 응답 no-store
+- RLS(REST, publishable key): 명단·조·비공개 문의·운영진·감사·요청 제한 테이블 읽기 401, 공지 쓰기/설정 변경 401,
+  조회·요청 제한·관리자 RPC 직접 호출 401, 공개는 발행 공지·공개 FAQ·설정만, 일반 가입 signup_disabled
+- Turnstile: 위젯 site key 유효(400020 없음), 실제 Chrome에서 사람이 조회 8회 → 서버 siteverify 8회 통과
+  (요청마다 새 토큰, Cloudflare는 재사용 토큰을 거부), 가짜 토큰 403 captcha_failed, 토큰 없음 400
+  교체한 TURNSTILE_SECRET_KEY 적용 확인(secret 오류면 503이 되는 코드 경로에서 403 응답)
+- 요청 제한: 같은 이름+뒷자리 1~5회 200, 6·7회 429 (lookup:input 5/600s), 테스트 직후 신청 조회 OFF 재확인
+- 503 재현과 수정: 본문을 읽지 않고 거절한 응답이 간헐적으로 전달되지 않아 함수가 WallClockTime까지 묶이고
+  게이트웨이 503(160초)이 됨 — 수정 전 84건 중 3건 재현, 수정(http.ts discardBody) 배포 후 168건 0건,
+  배포 이후 로그 5xx·WallClockTime 종료 0건
+- 자동화(Playwright) 브라우저는 실제 Turnstile 토큰을 받지 못함 → 실제 토큰 검증은 사람이 직접 수행(우회 설정 미사용)
+
 [C] 아직 검증하지 않은 항목 (운영 오픈 전 필수)
-- GitHub Actions CI 실제 실행 (PR에서 확인 예정)
-- 호스팅 Supabase(staging/운영): migration 적용, 게이트웨이 CORS 헤더, saeteo-admin verify_jwt와 프로젝트 JWT 서명키 방식, Auth 초대/비밀번호 재설정 메일, MFA
-- 실제 Turnstile 위젯 키 + TURNSTILE_ALLOWED_HOSTNAMES 검사, 카카오톡 등 인앱 브라우저에서 Turnstile 동작
-- 실제 GitHub Pages 주소(루트/하위 경로)에서 index.html·admin.html
+- 관리자 실사용 흐름(호스팅): 초대 메일·비밀번호 설정·TOTP 등록, AAL1 403(mfa_required)·비운영진 403·editor의 owner 전용 거부
+- 조 편성 CSV·발표, 익명 문의 접수/답변을 호스팅에서 가상 데이터로 실행 → 오픈 전 테스트 데이터 정리 계획 필요
+- docs/config.js production 값(별도 PR), 실제 GitHub Pages 주소(coloryourku.github.io)에서 index.html·admin.html
+- 카카오톡 등 인앱 브라우저에서 Turnstile 동작
 - 신뢰 가능한 클라이언트 IP 헤더(CLIENT_IP_HEADER) 미설정 → IP 기준 제한 미적용(입력·전역·CAPTCHA 제한만)
 - 범위 밖: xlsx 직접 업로드(CSV UTF-8만), Realtime(45초 주기 재조회로 대체)
 - 운영진 위험 승인(이름+뒷자리 약한 확인), 개인정보 안내·보존/파기 계획

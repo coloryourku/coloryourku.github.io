@@ -34,8 +34,56 @@ export function json(origin: string | null, status: number, body: unknown): Resp
   return new Response(JSON.stringify(body), { status, headers });
 }
 
+/** 본문을 읽지 않고 거절할 때 남은 요청 본문을 정리한다(최대 cap 바이트·timeoutMs까지 읽고 취소).
+ *  호스팅 Edge Runtime에서 읽지 않은 본문을 남긴 채 응답하면 간헐적으로 응답이 전달되지 않고
+ *  wall-clock 한도까지 묶여 게이트웨이 503이 되는 현상을 재현했다(2026-12-23). */
+export async function discardBody(req: Request, cap = 65536, timeoutMs = 2000): Promise<void> {
+  const stream = req.body;
+  if (!stream || req.bodyUsed) return;
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = stream.getReader();
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + timeoutMs;
+  let read = 0;
+  try {
+    while (read < cap) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise<null>((r) => (timer = setTimeout(() => r(null), left))),
+      ]);
+      clearTimeout(timer);
+      if (chunk === null || chunk.done) {
+        if (chunk?.done) return;
+        break;
+      }
+      read += chunk.value?.byteLength ?? 0;
+    }
+    await reader.cancel();
+  } catch {
+    // 정리 실패는 응답에 영향을 주지 않는다.
+  }
+}
+
 /** Origin 검사 + OPTIONS 처리 + POST JSON 본문 파싱을 묶은 핸들러 래퍼. */
 export function serveJson(
+  opts: { maxBytes: number },
+  handler: (body: Record<string, unknown>, req: Request, origin: string) => Promise<Response>,
+) {
+  const inner = innerServe(opts, handler);
+  return async (req: Request): Promise<Response> => {
+    const res = await inner(req);
+    await discardBody(req);
+    return res;
+  };
+}
+
+function innerServe(
   opts: { maxBytes: number },
   handler: (body: Record<string, unknown>, req: Request, origin: string) => Promise<Response>,
 ) {

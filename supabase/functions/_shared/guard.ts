@@ -33,15 +33,23 @@ export async function verifyCaptcha(token: unknown, expectedAction: string, req:
   form.append("response", token);
   const ip = trustedClientIp(req);
   if (ip) form.append("remoteip", ip);
-  let data: { success?: boolean; hostname?: string; action?: string };
+  let data: { success?: boolean; hostname?: string; action?: string; "error-codes"?: string[] };
   try {
     const r = await fetch(SITEVERIFY, { method: "POST", body: form, signal: AbortSignal.timeout(5000) });
-    if (!r.ok) throw new Error("siteverify status");
+    // Cloudflare는 secret 오류를 HTTP 400 + error-codes로 돌려준다: 본문을 읽어 구분한다.
     data = await r.json();
+    if (!r.ok && !Array.isArray(data?.["error-codes"])) throw new Error("siteverify status");
   } catch {
     throw new HttpError(503, "captcha_unavailable", "잠시 후 다시 시도해 주세요.");
   }
   if (data.success !== true) {
+    // 서버 secret 설정 오류는 사용자 토큰 실패와 구분한다(여전히 거부 = fail closed).
+    // 로그에는 Cloudflare 오류 코드 이름만 남긴다(secret·토큰·IP 없음).
+    const codes = Array.isArray(data["error-codes"]) ? data["error-codes"].map(String) : [];
+    if (codes.some((c) => c === "invalid-input-secret" || c === "missing-input-secret")) {
+      console.error("turnstile secret rejected", codes.filter((c) => /^[a-z-]{1,40}$/.test(c)).join(","));
+      throw new HttpError(503, "captcha_misconfigured", "잠시 후 다시 시도해 주세요.");
+    }
     throw new HttpError(403, "captcha_failed", "자동 입력 방지 확인에 실패했습니다. 다시 시도해 주세요.");
   }
   const hosts = (Deno.env.get("TURNSTILE_ALLOWED_HOSTNAMES") ?? "").split(",").map((s) => s.trim()).filter(Boolean);

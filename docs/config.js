@@ -15,9 +15,9 @@
       turnstileSiteKey: '',     // 운영 Turnstile site key (운영 위젯, hostname=coloryourku.github.io)
     },
     staging: {
-      supabaseUrl: '',          // 예: https://<staging project ref>.supabase.co
-      publishableKey: '',
-      turnstileSiteKey: '',     // staging 위젯 또는 Cloudflare 테스트 키
+      supabaseUrl: 'https://hgcmzryqsjkjkiidfaie.supabase.co',          // 예: https://<staging project ref>.supabase.co
+      publishableKey: 'sb_publishable_YI_9qv4RTUY-NIBYtZeffQ_mawKV5w0',
+      turnstileSiteKey: '0x4AAAAAAG-JWvGBcl02AIZk',     // staging 위젯 또는 Cloudflare 테스트 키
     },
     local: {
       supabaseUrl: 'http://127.0.0.1:54321',

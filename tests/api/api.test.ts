@@ -343,8 +343,15 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       const list = await adminCall(owner.aal2!, "admins.list");
       assertEquals((list.json.result as { items: unknown[] }).items.length, 5);
       const audit = await adminCall(owner.aal2!, "audit.list");
-      const txt = JSON.stringify(audit.json);
-      for (const secretish of ["가상학생", "가상동명", "0007", "가상 질문", "가상 답변"]) assert(!txt.includes(secretish), "audit excludes PII/text");
+      // 감사 항목은 코드·ID·건수·시각만 가진다. 무작위 UUID/시각 속에 '0007' 같은 숫자열이 우연히 나올 수 있으므로
+      // (CI에서 1회 발생) 그런 값을 지운 뒤 개인정보 문자열을 찾고, 필드 구성도 함께 확인한다.
+      const items = (audit.json.result as { items: Record<string, unknown>[] }).items;
+      const allowed = new Set(["id", "actor_id", "action", "entity_type", "entity_id", "affected_count", "created_at", "saeteo_admins"]);
+      for (const it of items) for (const k of Object.keys(it)) assert(allowed.has(k), `unexpected audit field ${k}`);
+      const txt = JSON.stringify(audit.json)
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<uuid>")
+        .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}(:?\d{2})?|Z)?/g, "<ts>");
+      for (const secretish of ["가상학생", "가상동명", "0007", "가상 질문", "가상 답변"]) assert(!txt.includes(secretish), `audit excludes PII/text (${secretish})`);
       assert((audit.json.result as { total: number }).total > 10);
     });
 

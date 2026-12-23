@@ -1270,18 +1270,20 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
   const askBtn = h('button', '질문 보내기'); askBtn.className = 'btn';
   const askMsg = h('p'); askMsg.className = 'msg'; askMsg.setAttribute('role', 'status');
   const ask = h('form', null, catL, cat, qL, q, askBtn, askMsg); ask.noValidate = true;
-  const ticketRes = h('div'); ticketRes.className = 'res'; ticketRes.tabIndex = -1; ticketRes.hidden = true;
+  const ticketRes = h('div'); ticketRes.className = 'res result ticket-card'; ticketRes.tabIndex = -1; ticketRes.hidden = true;
   const [tL, ticketIn] = field('input', 'qna-ticket', '접수번호', { maxlength: '22', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
   const checkBtn = h('button', '답변 확인'); checkBtn.className = 'btn';
   const checkMsg = h('p'); checkMsg.className = 'msg'; checkMsg.setAttribute('role', 'status');
   const check = h('form', null, tL, ticketIn, checkBtn, checkMsg); check.noValidate = true;
   const answerRes = h('div'); answerRes.className = 'res'; answerRes.tabIndex = -1; answerRes.hidden = true;
+  const checkHead = h('h3', '답변 확인'); checkHead.tabIndex = -1;
   qnaBox.className = 'qna';
   qnaBox.append(
     h('h3', '질문하기'),
     h('p', '궁금한 점을 익명으로 남기면 운영진이 답변합니다. 이름·연락처·학번 같은 개인정보는 적지 마세요.\n질문은 공개되지 않습니다. 여러 학생에게 도움이 될 내용은 운영진이 개인정보를 뺀 공개용 문구로 따로 정리해 FAQ에 올릴 수 있습니다.'),
+    Object.assign(h('p', '질문 접수가 완료되면 접수번호가 표시됩니다.\n이후 접수번호를 통해 운영진의 답변을 확인할 수 있으니 반드시 보관해 주세요.'), { className: 'ticket-note' }),
     ask, ticketRes,
-    h('h3', '답변 확인'),
+    checkHead,
     h('p', '질문을 보낼 때 받은 접수번호로 답변을 확인합니다. 접수번호를 잃어버리면 확인할 수 없으니 새로 질문해 주세요.'),
     check, answerRes);
   const askLabel = { idle: '질문 보내기', busy: '보내고 있습니다.' }, checkLabel = { idle: '답변 확인', busy: '확인하고 있습니다.' };
@@ -1305,18 +1307,51 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
         let token;
         try { token = await askCaptcha.token(); } catch (err) { askMsg.textContent = NO_CAPTCHA; return; }
         const d = await SaeteoAPI.post('qna-submit', { category: cat.value, question: text, captcha_token: token });
-        if (!d.ok || typeof d.ticket_code !== 'string') { askMsg.textContent = d.error || '잠시 후 다시 시도해 주세요.'; return; }
+        // 서버가 접수(저장)에 성공해 정상 형식의 번호를 돌려준 경우에만 번호를 보여 준다.
+        // 번호는 이 화면(DOM)에만 두고 주소창·저장소·로그·분석 도구에 남기지 않는다.
+        if (!d || d.ok !== true || typeof d.ticket_code !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(d.ticket_code)) {
+          askMsg.textContent = (d && d.error) || '잠시 후 다시 시도해 주세요.'; return;
+        }
         q.value = '';
-        const code = h('dd', d.ticket_code); code.className = 'ticket';
-        const copy = h('button', '접수번호 복사'); copy.type = 'button'; copy.className = 'btn';
-        copy.onclick = () => navigator.clipboard && navigator.clipboard.writeText(d.ticket_code)
-          .then(() => { copy.textContent = '복사했습니다'; }, () => { copy.textContent = '길게 눌러 직접 복사해 주세요'; });
-        const row = h('div', null, h('dt', '접수번호'), code), dl = h('dl', null, row);
-        ticketRes.replaceChildren(dl, h('p', '이 접수번호는 지금 한 번만 보여 드립니다. 복사하거나 적어 두세요.\n이 화면을 벗어나면 다시 볼 수 없습니다.'), copy);
-        ticketRes.hidden = false; ticketRes.focus({ preventScroll: true }); ticketRes.scrollIntoView({ block: 'nearest' });
+        showTicket(d.ticket_code);
       } catch (err) { askMsg.textContent = NO_NET; }
       finally { asking = false; busyBtn(askBtn, false, askLabel); }
     });
+    const copyText = async (text, node) => {
+      try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (err) {}
+      // 오래된 인앱 브라우저 등: 화면의 번호를 선택해 복사 명령을 시도한다.
+      try {
+        const r = document.createRange(); r.selectNodeContents(node);
+        const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+        const ok = document.execCommand && document.execCommand('copy');
+        return !!ok;
+      } catch (err) { return false; }
+    };
+    const showTicket = code => {
+      const num = h('p', code); num.className = 'ticket-code'; num.id = 'qna-ticket-code';
+      const copied = h('p'); copied.className = 'copy-msg'; copied.setAttribute('role', 'status');
+      const copy = h('button', '접수번호 복사'); copy.type = 'button'; copy.className = 'btn';
+      copy.onclick = async () => {
+        copied.textContent = '';
+        const ok = await copyText(code, num);
+        copied.className = 'copy-msg' + (ok ? '' : ' fail');
+        copied.textContent = ok ? '접수번호를 복사했습니다. 메모장 등 안전한 곳에 붙여 넣어 보관해 주세요.'
+          : '자동으로 복사하지 못했습니다. 위 번호를 길게 눌러 직접 복사하거나 적어 두세요.';
+      };
+      const go = h('button', '답변 확인하러 가기'); go.type = 'button'; go.className = 'btn line';
+      go.onclick = () => {
+        if (!ticketIn.disabled) ticketIn.value = code;
+        checkHead.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        (ticketIn.disabled ? checkHead : ticketIn).focus({ preventScroll: true });
+      };
+      const label = h('p', '접수번호'); label.className = 'ticket-label';
+      ticketRes.replaceChildren(
+        h('h3', '질문이 정상적으로 접수되었습니다.'),
+        h('p', '아래 접수번호를 복사해 보관해 주세요.\n접수번호를 분실하면 기존 문의를 다시 확인하기 어렵습니다.'),
+        label, num, copy, copied, go,
+        Object.assign(h('p', '이 번호는 지금 한 번만 보여 드립니다. 이 화면을 벗어나면 다시 볼 수 없습니다.'), { className: 'ticket-warn' }));
+      ticketRes.hidden = false; ticketRes.focus({ preventScroll: true }); ticketRes.scrollIntoView({ block: 'nearest' });
+    };
     check.addEventListener('submit', async e => {
       e.preventDefault();
       if (checking || checkBtn.disabled) return;

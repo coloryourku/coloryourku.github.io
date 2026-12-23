@@ -159,9 +159,17 @@ test('익명 질문 → 접수번호 1회 표시 → 운영진 답변 → 접수
   await site.locator('#qna-cat').selectOption('준비물');
   await site.locator('#qna-q').fill('가상 질문: 수건을 챙겨야 하나요?');
   await site.getByRole('button', { name: '질문 보내기' }).click();
-  await expect(site.locator('dd.ticket')).toBeVisible({ timeout: 30_000 });
-  ticket = (await site.locator('dd.ticket').textContent()).trim();
+  // 실제(로컬) 서버가 접수에 성공한 뒤에만 번호 카드가 뜬다
+  await expect(site.locator('.ticket-card h3')).toHaveText('질문이 정상적으로 접수되었습니다.', { timeout: 30_000 });
+  ticket = (await site.locator('.ticket-code').textContent()).trim();
   expect(ticket).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  // DB에는 번호 원문이 아니라 HMAC 해시만 저장된다(공개 테이블·로그에 번호 없음)
+  const rows = await rest(env, 'saeteo_qna_private?select=*');
+  expect(JSON.stringify(rows)).not.toContain(ticket);
+  // 답변 확인으로 이동 → 번호가 채워짐
+  await site.getByRole('button', { name: '답변 확인하러 가기' }).click();
+  await expect(site.locator('#qna-ticket')).toHaveValue(ticket);
+  await expect(site.locator('#qna-ticket')).toBeFocused();
 
   await admin.getByRole('button', { name: '문의 답변' }).click();
   await expect(admin.locator('.qcard').first()).toContainText('가상 질문: 수건을 챙겨야 하나요?');

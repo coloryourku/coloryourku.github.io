@@ -14,3 +14,15 @@
 .qna .res .btn{margin-top:16px}
 .qna .res>p{margin-top:12px;font-size:var(--t-s);line-height:20px;color:var(--mute);white-space:pre-line}
 .res dd.ticket{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;user-select:all;-webkit-user-select:all}
+
+/* 익명 질문 접수번호 안내·접수 완료 카드 */
+.qna>p.ticket-note{margin-top:12px;padding:12px 14px;border-radius:var(--r-control);background:var(--ku-surface-mid);font-size:var(--t-s);line-height:22px;color:var(--ink);font-weight:700;white-space:pre-line}
+.qna .ticket-card>p{margin-top:8px;font-size:var(--t-s);line-height:22px;color:var(--mute);white-space:pre-line}
+.qna .ticket-card>p.ticket-label{margin-top:16px;font-weight:700}
+.qna .ticket-card>p.ticket-code{margin-top:6px;padding:14px 6px;border:2px dashed var(--crimson);border-radius:var(--r-control);background:var(--paper);color:var(--ink);font:700 clamp(13px,4.1vw,22px)/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:0;text-align:center;white-space:normal;overflow-wrap:anywhere;word-break:break-all;user-select:all;-webkit-user-select:all}
+.qna .ticket-card>p.copy-msg{font-weight:700;color:var(--ink)}
+.qna .ticket-card>p.copy-msg:empty{display:none}
+.qna .ticket-card>p.copy-msg.fail{color:var(--crimson)}
+.qna .ticket-card .btn.line{margin-top:12px;background:transparent;color:var(--crimson);box-shadow:inset 0 0 0 1.5px var(--crimson)}
+.qna .ticket-card .btn.line:active{background:var(--ku-surface-mid)}
+.qna .ticket-card>p.ticket-warn{margin-top:12px}

@@ -141,8 +141,10 @@ test('참가자 조회: 신청 상태·조명만, 동명이인 거부 (Turnstile
   form = await lookup('group', '가상학생', '0007');
   await expect(site.locator('.p-group .res dd')).toHaveText('1조', { timeout: 30_000 });
   form = await lookup('group', '가상동명', '1111');
-  await expect(form.locator('.msg')).toHaveText('조회할 수 없습니다. 입력 정보를 확인하거나 운영진에게 문의해 주세요.', { timeout: 30_000 });
-  await expect(site.locator('.p-group .res')).toBeHidden();
+  // 동명이인(같은 이름·뒷자리 2명)은 '찾지 못함'과 같은 안내로 거부 — 결과 카드에 표시, 조 이름 없음
+  await expect(site.locator('.p-group .result h3')).toHaveText('신청 정보를 확인할 수 없습니다', { timeout: 30_000 });
+  await expect(site.locator('.p-group .result dd')).toHaveCount(0);
+  await expect(form.locator('.msg')).toBeHidden();
   // 다른 화면으로 나가면 결과가 지워진다
   form = await lookup('lookup', '가상학생', '0007');
   await expect(site.locator('.p-lookup .res dd')).toHaveText('참가 확정', { timeout: 30_000 });

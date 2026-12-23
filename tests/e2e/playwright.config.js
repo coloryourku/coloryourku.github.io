@@ -10,11 +10,16 @@ export default defineConfig({
   reporter: [['list']],
   use: { baseURL: 'http://127.0.0.1:8080', trace: 'off', screenshot: 'off', locale: 'ko-KR' },
   projects: [
-    { name: 'w320', testMatch: /public\.spec/, use: { ...devices['Desktop Chrome'], ...vp(320, 640), isMobile: true, hasTouch: true } },
-    { name: 'w390', testMatch: /public\.spec/, use: { ...devices['Desktop Chrome'], ...vp(390, 844), isMobile: true, hasTouch: true } },
-    { name: 'w768', testMatch: /public\.spec/, use: { ...devices['Desktop Chrome'], ...vp(768, 1024) } },
-    { name: 'w1140', testMatch: /public\.spec|unconfigured\.spec/, use: { ...devices['Desktop Chrome'], ...vp(1140, 900) } },
-    { name: 'webkit-iphone', testMatch: /public\.spec/, use: { ...devices['iPhone 13'] } },
+    { name: 'w320', testMatch: /public\.spec|lookup-result\.spec/, use: { ...devices['Desktop Chrome'], ...vp(320, 640), isMobile: true, hasTouch: true } },
+    { name: 'w390', testMatch: /public\.spec|lookup-result\.spec/, use: { ...devices['Desktop Chrome'], ...vp(390, 844), isMobile: true, hasTouch: true } },
+    { name: 'w768', testMatch: /public\.spec|lookup-result\.spec/, use: { ...devices['Desktop Chrome'], ...vp(768, 1024) } },
+    { name: 'w1140', testMatch: /public\.spec|unconfigured\.spec|lookup-result\.spec/, use: { ...devices['Desktop Chrome'], ...vp(1140, 900) } },
+    { name: 'w1440', testMatch: /lookup-result\.spec/, use: { ...devices['Desktop Chrome'], ...vp(1440, 900) } },
+    { name: 'webkit-ipad', testMatch: /lookup-result\.spec/, use: { ...devices['iPad Mini'] } },
+    { name: 'webkit-iphone', testMatch: /public\.spec|lookup-result\.spec/, use: { ...devices['iPhone 13'] } },
+    // 카카오톡 인앱 브라우저 흉내(UA만 같음, 실제 앱 아님): iOS는 WebKit, Android는 Chromium WebView 계열
+    { name: 'kakao-ios', testMatch: /lookup-result\.spec/, use: { ...devices['iPhone SE'], userAgent: devices['iPhone SE'].userAgent + ' KAKAOTALK 10.9.0' } },
+    { name: 'kakao-android', testMatch: /lookup-result\.spec/, use: { ...devices['Pixel 5'], userAgent: devices['Pixel 5'].userAgent.replace('Chrome/', 'Version/4.0 Chrome/') + ';KAKAOTALK 2410900' } },
     { name: 'flow', testMatch: /flow\.spec/, use: { ...devices['Desktop Chrome'], ...vp(1140, 900), acceptDownloads: true } },
   ],
 });

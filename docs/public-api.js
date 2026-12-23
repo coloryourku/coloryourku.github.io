@@ -35,6 +35,9 @@
           self.container.hidden = false;
           self.id = ts.render(self.container, {
             sitekey: C.turnstileSiteKey, action: self.action, execution: 'execute', appearance: 'interaction-only',
+            // 확인 위젯(기본 300px)이 좁은 화면(320px 등)의 입력 칸보다 넓으면 종이 모서리에서 잘리므로 작은 크기를 쓴다.
+            // (빈 위젯 상자는 CSS로 숨겨져 폭이 0이므로 감싸는 폼의 폭을 잰다.)
+            size: (function (w) { return w && w < 300 ? 'compact' : 'normal'; })(self.container.parentElement && self.container.parentElement.clientWidth),
             language: 'ko', 'refresh-expired': 'manual',
             callback: function (t) { settle('ok', t); },
             'error-callback': function () { settle('no', new Error('captcha-error')); return true; },
@@ -60,8 +63,8 @@
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (r.ok && d && typeof d === 'object') return d;
-        if (r.status === 429) return { ok: false, error: '요청이 많습니다. 잠시 후 다시 시도해 주세요.' };
-        return { ok: false, error: (d && d.message) || '잠시 후 다시 시도해 주세요.' };
+        if (r.status === 429) return { ok: false, status: 429, error: '요청이 많습니다. 잠시 후 다시 시도해 주세요.' };
+        return { ok: false, status: r.status, error: (d && d.message) || '잠시 후 다시 시도해 주세요.' };
       });
     });
   }

@@ -354,6 +354,17 @@ details[open] summary::after{transform:rotate(225deg);margin-top:4px}
 .res dl div{display:flex;gap:20px;padding:16px 0;border-bottom:1px solid var(--line)}
 .res dt{flex:0 0 36%;color:var(--mute)}
 .res dd{flex:1;font-weight:700;font-variant-numeric:tabular-nums;white-space:pre-line;overflow-wrap:anywhere;font-size:16px}
+.msg{overflow-wrap:anywhere;white-space:pre-line}
+/* 조회 결과 카드: 입력 폼 바로 아래, 종이 안에서 내용 길이만큼 늘어납니다(고정 높이·absolute 없음). */
+.res.result{margin-top:24px;padding:20px;border:1px solid var(--ku-border);border-top:4px solid var(--crimson);border-radius:var(--r-control);background:#fff;outline:none}
+.result h3{font-size:var(--t-m);line-height:24px;font-weight:700}
+.result dl{margin-top:8px}
+.result dl div{flex-wrap:wrap;gap:4px 20px;padding:12px 0;border-bottom:0;border-top:1px solid var(--line)}
+.result dt{flex:0 0 auto;min-width:5.5em}
+.result dd{flex:1 1 10em;min-width:0;font-size:var(--t-l);line-height:28px;color:var(--ink)}
+.result p{margin-top:8px;font-size:var(--t-s);line-height:22px;color:var(--mute);white-space:pre-line;overflow-wrap:anywhere;text-wrap:pretty}
+.result.warn{border-top-color:var(--ku-accent-rose)}
+.result.err{border-top-color:var(--mute)}
 .site>footer{padding-top:48px;font-size:var(--t-s)}
 
 /* 이미지 저장 : 직접 저장이 안 되는 브라우저에서 보이는 미리보기 */
@@ -658,7 +669,7 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
         <button class="btn" disabled>조 편성 조회</button>
         <p class="msg" role="status">이 화면에서는 조회할 수 없습니다. 사파리나 크롬 같은 인터넷 앱에서 열어 주세요.</p>
       </form>
-      <div class="res" tabindex="-1" hidden></div>
+      <div class="res result" tabindex="-1" aria-live="polite" hidden></div>
     </div>
   </section>
   <section class="page p-lookup" tabindex="-1" aria-label="신청 정보 조회">
@@ -672,7 +683,7 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
         <button class="btn" disabled>신청 정보 조회</button>
         <p class="msg" role="status">이 화면에서는 조회할 수 없습니다. 사파리나 크롬 같은 인터넷 앱에서 열어 주세요.</p>
       </form>
-      <div class="res" tabindex="-1" hidden></div>
+      <div class="res result" tabindex="-1" aria-live="polite" hidden></div>
     </div>
   </section>
   <footer id="site-footer">2027 보건과학대학 새내기새로배움터</footer>
@@ -1173,35 +1184,72 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
   const NO_CAPTCHA = '자동 입력 방지 확인을 하지 못했습니다. 잠시 후 다시 시도해 주세요.';
   const NO_NET = '연결하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 
+  /* 조회 결과 카드. 서버는 '찾지 못함'과 '동명이인 등으로 한 명을 특정할 수 없음'을 일부러 같은 답으로 돌려줍니다
+     (다른 사람의 신청 여부를 알아낼 수 없게). 그래서 화면도 두 경우를 한 카드로 안내합니다. */
+  const RESULT = {
+    none: ['warn', '신청 정보를 확인할 수 없습니다', '이름과 전화번호 뒷자리를 신청할 때와 똑같이 입력했는지 확인해 주세요.\n정확히 입력했는데도 확인되지 않거나, 같은 이름·같은 뒷자리를 쓰는 신청자가 있으면 이 화면에서는 조회되지 않습니다. 운영진에게 문의해 주세요.'],
+    unassigned: ['warn', '아직 배정된 조가 없습니다', '조 편성이 발표되면 이 화면에서 확인할 수 있습니다. 발표 뒤에도 조가 보이지 않으면 운영진에게 문의해 주세요.'],
+    closed: ['warn', '지금은 조회할 수 없습니다', '조회 기간이 아니거나 준비 중입니다. 공지사항을 확인해 주세요.'],
+    limited: ['err', '요청이 많습니다', '잠시 후 다시 시도해 주세요.'],
+    captcha: ['err', '자동 입력 방지 확인을 하지 못했습니다', '잠시 후 다시 시도해 주세요. 계속되면 사파리나 크롬 같은 인터넷 앱에서 열어 주세요.'],
+    server: ['err', '조회하지 못했습니다', '서버에 연결하지 못했거나 일시적인 오류입니다. 잠시 후 다시 시도해 주세요.'],
+  };
+  const showResult = (res, kind, title, rows, note) => {
+    res.className = 'res result' + (kind ? ' ' + kind : '');
+    const kids = [h('h3', title)];
+    if (rows && rows.length) {
+      const dl = document.createElement('dl');
+      for (const [k, v] of rows) { const row = document.createElement('div'); row.append(h('dt', k), h('dd', v)); dl.append(row); }
+      kids.push(dl);
+    }
+    if (note) kids.push(h('p', note));
+    res.replaceChildren(...kids); res.hidden = false; res.focus({ preventScroll: true });
+    res.scrollIntoView({ block: 'nearest' });
+  };
+  const showState = (res, key) => { const [kind, title, note] = RESULT[key]; showResult(res, kind, title, null, note); };
+  const resetResult = res => { res.hidden = true; res.replaceChildren(); res.className = 'res result'; };
+
   const lookups = [...document.querySelectorAll('form[data-mode]')].map(f => {
     const msg = f.querySelector('.msg'), btn = f.querySelector('button'), res = f.nextElementSibling;
     const group = f.dataset.mode === 'group', label = { idle: btn.textContent, busy: '조회하고 있습니다.' };
     const name = f.elements.name, phone = f.elements.phone;
     const ready = group ? '조 편성 조회는 준비 중입니다.' : '신청 정보 조회는 준비 중입니다.';
-    let busy = false;
+    let busy = false, seq = 0;
     const api = {
       group,
       setOpen(open, note) { if (busy) return; name.disabled = phone.disabled = btn.disabled = !open; msg.textContent = open ? '' : (note || ready); },
-      clear() { res.hidden = true; res.replaceChildren(); phone.value = ''; if (!btn.disabled) msg.textContent = ''; },
+      clear() { seq++; resetResult(res); phone.value = ''; if (!btn.disabled) msg.textContent = ''; },
     };
     if (!LOOKUP_API) { msg.textContent = ready; return api; }
     msg.textContent = '조회 가능 여부를 확인하고 있습니다.';
+    // 입력을 고치면 이전 결과를 바로 지웁니다(다른 사람 결과가 남아 보이지 않도록).
+    [name, phone].forEach(i => i.addEventListener('input', () => { if (!busy && !res.hidden) resetResult(res); }));
     const captcha = new SaeteoAPI.Captcha(captchaBox(btn), group ? 'group' : 'lookup');
     f.addEventListener('submit', async e => {
       e.preventDefault();
       if (busy || btn.disabled) return;
-      res.hidden = true; res.replaceChildren(); msg.textContent = '';
+      const my = ++seq;
+      resetResult(res); msg.textContent = '';
       if (!name.value.trim()) { msg.textContent = '이름을 입력해 주세요.'; name.focus(); return; }
       if (!/^\d{4}$/.test(phone.value)) { msg.textContent = '전화번호 뒷자리 4개를 숫자로 입력해 주세요.'; phone.focus(); return; }
       busy = true; busyBtn(btn, true, label);
+      const show = fn => { if (my === seq) fn(); }; // 화면을 떠났다가 늦게 온 응답은 버립니다
       try {
         let token;
-        try { token = await captcha.token(); } catch (err) { msg.textContent = NO_CAPTCHA; return; }
+        try { token = await captcha.token(); } catch (err) { show(() => showState(res, 'captcha')); return; }
         const d = await SaeteoAPI.post('participant-lookup', { mode: f.dataset.mode, name: name.value, phone: phone.value, captcha_token: token });
-        if (!d.ok) msg.textContent = d.error || '잠시 후 다시 시도해 주세요.';
-        else if (!d.items || !d.items.length) msg.textContent = group ? '조 편성이 아직 발표되지 않았습니다.' : '신청이 확인되었습니다.';
-        else showRows(res, d.items);
-      } catch (err) { msg.textContent = NO_NET; }
+        show(() => {
+          const item = d && d.ok && Array.isArray(d.items) ? d.items.find(x => Array.isArray(x) && x[1]) : null;
+          if (d && d.ok && item) showResult(res, group ? '' : (item[1] === '취소' ? 'warn' : ''), group ? '조 편성 결과' : '신청 정보 확인 결과', d.items.filter(x => Array.isArray(x) && x[1]),
+            group ? '조원 명단은 공개하지 않습니다. 행사 당일 안내에 따라 모여 주세요.' : (item[1] === '접수' ? '신청이 접수되었습니다. 참가 확정은 운영진 확인 후 안내합니다.' : item[1] === '취소' ? '취소된 신청입니다. 착오라면 운영진에게 문의해 주세요.' : ''));
+          else if (d && d.ok) showState(res, group ? 'unassigned' : 'none');
+          else if (d && d.status === 429) showState(res, 'limited');
+          else if (d && d.status === 403) showState(res, 'captcha');
+          else if (d && d.status >= 500) showState(res, 'server');
+          else if (d && d.error === '현재 조회 준비 중입니다.') showState(res, 'closed');
+          else showState(res, 'none');
+        });
+      } catch (err) { show(() => showState(res, 'server')); }
       finally { busy = false; busyBtn(btn, false, label); }
     });
     return api;

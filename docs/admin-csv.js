@@ -1,0 +1,130 @@
+// ColorYourKU 관리자 CSV 유틸 (브라우저 전용, 서버로는 필요한 열만 보낸다).
+// - RFC 4180 파서(BOM, 따옴표, CRLF), 크기 제한
+// - 내보내기 수식 주입 방지(= + - @ 탭 CR로 시작하면 ' 접두)
+// - 전화번호 뒷자리: 문자열 유지, 앞자리 0 누락을 추측하지 않음
+
+export const MAX_BYTES = 2 * 1024 * 1024;
+
+export function parseCSV(text) {
+  if (typeof text !== 'string') throw new Error('CSV 텍스트가 아닙니다.');
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const rows = [];
+  let row = [], cell = '', i = 0, quoted = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i += 2; continue; }
+        quoted = false; i++; continue;
+      }
+      cell += c; i++; continue;
+    }
+    if (c === '"' && cell === '') { quoted = true; i++; continue; }
+    if (c === ',') { row.push(cell); cell = ''; i++; continue; }
+    if (c === '\r' || c === '\n') {
+      row.push(cell); rows.push(row); row = []; cell = '';
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      i++; continue;
+    }
+    cell += c; i++;
+  }
+  if (quoted) throw new Error('따옴표가 닫히지 않은 셀이 있습니다.');
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  const nonEmpty = rows.filter(r => r.some(v => v.trim() !== ''));
+  if (!nonEmpty.length) throw new Error('빈 파일입니다.');
+  const header = nonEmpty[0].map(h => h.trim());
+  return { header, rows: nonEmpty.slice(1) };
+}
+
+const FORMULA = /^[=+\-@\t\r]/;
+export function csvCell(v) {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (FORMULA.test(s)) s = "'" + s;
+  return /[",\r\n]/.test(s) || s !== s.trim() ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+export function toCSV(header, rows) {
+  return '\ufeff' + [header, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+/** 전화번호 뒷자리. full=true면 숫자만 남겨 끝 4자리(원본 번호는 서버로 보내지 않음). */
+export function phoneLast4(raw, full) {
+  const s = String(raw ?? '').trim();
+  if (full) {
+    const d = s.replace(/[^0-9]/g, '');
+    if (d.length < 8) return { error: '전체 전화번호가 아닙니다' };
+    return { value: d.slice(-4) };
+  }
+  if (/^[0-9]{4}$/.test(s)) return { value: s };
+  if (/^[0-9]{1,3}$/.test(s)) return { error: '4자리가 아닙니다(엑셀이 앞자리 0을 지웠을 수 있음, 추측하지 않음)' };
+  return { error: '숫자 4자리가 아닙니다' };
+}
+
+const STATUS = {
+  pending: 'pending', '접수': 'pending', '대기': 'pending',
+  confirmed: 'confirmed', '참가 확정': 'confirmed', '참가확정': 'confirmed', '확정': 'confirmed',
+  cancelled: 'cancelled', canceled: 'cancelled', '취소': 'cancelled',
+};
+export function normStatus(raw) {
+  const s = String(raw ?? '').trim();
+  return STATUS[s] ?? STATUS[s.toLowerCase()] ?? null;
+}
+
+export const PARTICIPANT_HEADER = ['application_ref', 'name', 'phone_last4', 'department', 'application_status'];
+export const GROUP_HEADER = ['application_ref', 'group_code', 'group_name'];
+const ALIASES = {
+  application_ref: ['application_ref', '신청id', '신청 id', '신청번호', '응답id', 'id'],
+  name: ['name', '이름', '성명'],
+  phone_last4: ['phone_last4', '전화번호 뒷자리', '뒷자리', '전화번호뒷자리'],
+  phone_full: ['phone', '전화번호', '연락처', '휴대폰', '휴대전화'],
+  department: ['department', '학과', '학부', '학부/학과', '소속'],
+  application_status: ['application_status', '신청 상태', '상태', 'status'],
+  group_code: ['group_code', '조 코드', '조코드'],
+  group_name: ['group_name', '조명', '조 이름', '조'],
+};
+/** 헤더 자동 매핑(사용자가 화면에서 바꿀 수 있음). 반환: {field: columnIndex} */
+export function guessMapping(header, fields) {
+  const low = header.map(h => h.trim().toLowerCase());
+  const m = {};
+  for (const f of fields) {
+    const idx = low.findIndex(h => (ALIASES[f] || [f]).includes(h));
+    m[f] = idx;
+  }
+  return m;
+}
+
+/** 신청 명단 행 정규화. mapping: {application_ref,name,phone_last4|phone_full,department,application_status} → index */
+export function participantRows(parsed, mapping, useFullPhone) {
+  const out = [], issues = [];
+  parsed.rows.forEach((r, i) => {
+    const get = f => (mapping[f] >= 0 ? (r[mapping[f]] ?? '') : '');
+    const errs = [];
+    const ref = get('application_ref').trim();
+    if (!ref) errs.push('신청 ID 없음(자동 생성·병합하지 않음)');
+    const name = get('name').trim().normalize('NFC');
+    if (!name) errs.push('이름 없음');
+    const ph = phoneLast4(useFullPhone ? get('phone_full') : get('phone_last4'), useFullPhone);
+    if (ph.error) errs.push('전화번호: ' + ph.error);
+    const dept = get('department').trim();
+    if (!dept) errs.push('학과 없음');
+    const st = normStatus(get('application_status'));
+    if (!st) errs.push('신청 상태 없음/오류(pending·confirmed·cancelled 또는 접수·참가 확정·취소로 명시)');
+    out.push({ application_ref: ref, name, phone_last4: ph.value ?? '', department: dept, application_status: st ?? '' });
+    issues.push(errs);
+  });
+  return { rows: out, issues };
+}
+
+export function groupRows(parsed, mapping) {
+  return parsed.rows.map(r => ({
+    application_ref: (r[mapping.application_ref] ?? '').trim(),
+    group_code: (r[mapping.group_code] ?? '').trim(),
+    group_name: (r[mapping.group_name] ?? '').trim(),
+  }));
+}
+
+export function download(filename, text) {
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'), url = URL.createObjectURL(blob);
+  a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}

@@ -1,0 +1,25 @@
+# ColorYourKU — 개인정보/비밀키/로컬 산출물 차단 (saeteo-admin-implementation.md v3 추가 E)
+.env
+.env.*
+!.env.example
+*.csv
+!docs/templates/*.csv
+*.xlsx
+*.xls
+*.ods
+*.dump
+*.backup
+*.sqlite
+*.db
+*.pem
+*.key
+*.pfx
+*.p12
+supabase/.temp/
+supabase/.branches/
+supabase/functions/.env
+.claude/settings.local.json
+.DS_Store
+node_modules/
+tests/e2e/test-results/
+tests/e2e/playwright-report/

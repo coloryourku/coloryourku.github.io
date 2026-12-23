@@ -1,0 +1,356 @@
+// ColorYourKU 실제 HTTP API 통합 테스트 — 오직 local Supabase(127.0.0.1)에서만 실행.
+// 실행: supabase start → supabase db reset --local → supabase functions serve --env-file supabase/functions/.env
+//       deno test -A tests/api/api.test.ts            (Turnstile 항상 통과 테스트 secret)
+//       CAPTCHA_PHASE=fail deno test -A tests/api/api.test.ts   (항상 실패 테스트 secret으로 서버 재시작 후)
+// 키는 `supabase status -o env`에서 읽고 출력하지 않는다. 데이터는 전부 합성.
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.121.0";
+import * as OTPAuth from "npm:otpauth@9.6.0";
+import { assert, assertEquals } from "jsr:@std/assert@1";
+
+const env: Record<string, string> = {};
+{
+  const out = new Deno.Command("supabase", { args: ["status", "-o", "env"], stdout: "piped", stderr: "null" }).outputSync();
+  for (const line of new TextDecoder().decode(out.stdout).split("\n")) {
+    const m = /^([A-Z_]+)="?(.*?)"?$/.exec(line.trim());
+    if (m) env[m[1]] = m[2];
+  }
+}
+const API = env.API_URL;
+if (!API || new URL(API).hostname !== "127.0.0.1") throw new Error("refusing: not a local Supabase stack");
+const PUB = env.PUBLISHABLE_KEY || env.ANON_KEY;
+const SECRET = env.SECRET_KEY || env.SERVICE_ROLE_KEY;
+const FN = `${API}/functions/v1`;
+const ORIGIN = "http://127.0.0.1:8080";
+const RUN = crypto.randomUUID().slice(0, 8);
+const PASSWORD = `Local-Only-${RUN}-Aa1`;
+const opts = { auth: { persistSession: false, autoRefreshToken: false } };
+const svc = createClient(API, SECRET, opts);
+
+async function call(fn: string, body: unknown, headers: Record<string, string> = {}) {
+  const r = await fetch(`${FN}/${fn}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN, apikey: PUB, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let json: Record<string, unknown> = {};
+  try { json = JSON.parse(text); } catch { /* gateway text */ }
+  return { status: r.status, json, headers: r.headers };
+}
+const CAPTCHA = "XXXX.DUMMY.TOKEN.XXXX";
+
+async function adminCall(token: string, action: string, payload: unknown = {}) {
+  return call("saeteo-admin", { action, payload }, { Authorization: `Bearer ${token}` });
+}
+
+type U = { id: string; email: string; aal1: string; aal2?: string };
+async function makeUser(label: string, mfa: boolean): Promise<U> {
+  const email = `${label}-${RUN}@example.invalid`;
+  const { data, error } = await svc.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true });
+  if (error) throw error;
+  const c: SupabaseClient = createClient(API, PUB, opts);
+  const { data: s, error: se } = await c.auth.signInWithPassword({ email, password: PASSWORD });
+  if (se) throw se;
+  const u: U = { id: data.user.id, email, aal1: s.session!.access_token };
+  if (mfa) {
+    const { data: f, error: fe } = await c.auth.mfa.enroll({ factorType: "totp", friendlyName: `t-${RUN}` });
+    if (fe) throw fe;
+    const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(f.totp.secret), digits: 6, period: 30 });
+    const { data: v, error: ve } = await c.auth.mfa.challengeAndVerify({ factorId: f.id, code: totp.generate() });
+    if (ve) throw ve;
+    u.aal2 = v.access_token;
+  }
+  return u;
+}
+
+async function hs256(payload: Record<string, unknown>, secret: string) {
+  const b64 = (s: string | Uint8Array) =>
+    btoa(typeof s === "string" ? s : String.fromCharCode(...s)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const head = b64(JSON.stringify({ alg: "HS256", typ: "JWT" })), body = b64(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${head}.${body}`)));
+  return `${head}.${body}.${b64(sig)}`;
+}
+
+if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
+  Deno.test("CAPTCHA 실패 secret: 공개 조회/문의 거부(fail closed)", async () => {
+    await svc.from("saeteo_settings").update({ registration_lookup_enabled: true, qna_submission_enabled: true }).eq("id", 1);
+    const r = await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "1234", captcha_token: CAPTCHA });
+    assertEquals(r.status, 403);
+    assertEquals(r.json.error, "captcha_failed");
+    const q = await call("qna-submit", { category: "기타", question: "테스트", captcha_token: CAPTCHA });
+    assertEquals(q.status, 403);
+    const t = await call("qna-result", { ticket_code: "A".repeat(22), captcha_token: CAPTCHA });
+    assertEquals(t.status, 403);
+    await svc.from("saeteo_settings").update({ registration_lookup_enabled: false, qna_submission_enabled: false }).eq("id", 1);
+  });
+} else {
+  Deno.test("ColorYourKU API end-to-end (local, synthetic)", async (t) => {
+    const { count } = await svc.from("saeteo_participants").select("id", { count: "exact", head: true });
+    assertEquals(count, 0, "run only on an empty disposable local DB (supabase db reset --local)");
+
+    const owner = await makeUser("owner", true);
+    const editor = await makeUser("editor", true);
+    const stranger = await makeUser("stranger", true);
+    const disabled = await makeUser("disabled", true);
+    const aal1Owner = await makeUser("aal1owner", false);
+    const ins = await svc.from("saeteo_admins").insert([
+      { user_id: owner.id, display_name: "가상 owner", role: "owner", active: true },
+      { user_id: editor.id, display_name: "가상 editor", role: "editor", active: true },
+      { user_id: disabled.id, display_name: "가상 비활성", role: "editor", active: false },
+      { user_id: aal1Owner.id, display_name: "가상 MFA 미설정", role: "owner", active: true },
+    ]);
+    assertEquals(ins.error, null);
+
+    await t.step("CORS/메서드/본문 제한", async () => {
+      const pre = await fetch(`${FN}/participant-lookup`, { method: "OPTIONS", headers: { Origin: ORIGIN } });
+      await pre.body?.cancel();
+      assertEquals(pre.status, 204);
+      const bad = await fetch(`${FN}/participant-lookup`, {
+        method: "POST", headers: { Origin: "https://evil.example", "Content-Type": "application/json" }, body: "{}",
+      });
+      assertEquals(bad.status, 403);
+      // 함수 자체는 CORS 헤더를 붙이지 않음(런타임 직접 호출로 확인). 로컬 Kong은 '*'를 덧붙이므로
+      // 여기서는 악성 Origin이 반사되지 않고 처리가 거부되는지만 확인. 호스팅 게이트웨이는 staging에서 확인.
+      assert(bad.headers.get("access-control-allow-origin") !== "https://evil.example");
+      assertEquals((await bad.json()).error, "origin_not_allowed");
+      const ct = await call("participant-lookup", "{}", { "Content-Type": "text/plain" });
+      assertEquals(ct.status, 415);
+      const big = await call("participant-lookup", JSON.stringify({ pad: "x".repeat(5000) }));
+      assertEquals(big.status, 413);
+      const nojson = await call("participant-lookup", "{oops");
+      assertEquals(nojson.status, 400);
+    });
+
+    await t.step("RLS: anon/일반 로그인 직접 접근 거부", async () => {
+      const anon = createClient(API, PUB, opts);
+      const r1 = await anon.from("saeteo_participants").select("id");
+      assert(r1.error, "anon roster read must fail");
+      const r2 = await anon.rpc("saeteo_lookup_participant", { p_mode: "lookup", p_name: "x", p_phone: "1234" });
+      assert(r2.error, "anon cannot bypass Edge gate");
+      const user = createClient(API, PUB, { ...opts, global: { headers: { Authorization: `Bearer ${stranger.aal2}` } } });
+      const r3 = await user.from("saeteo_qna_private").select("id");
+      assert(r3.error, "authenticated cannot read private Q&A");
+      const r4 = await user.from("saeteo_notices").insert({ title: "x", body: "x" });
+      assert(r4.error, "authenticated cannot write notices");
+      const r5 = await anon.from("saeteo_notices").select("title");
+      assertEquals(r5.error, null);
+    });
+
+    await t.step("관리자 인증: 토큰 없음/위조/만료/AAL1/비관리자/비활성", async () => {
+      const none = await call("saeteo-admin", { action: "dashboard.get" });
+      assertEquals(none.status, 401);
+      const forged = await hs256({ sub: owner.id, role: "authenticated", aal: "aal2", exp: Math.floor(Date.now() / 1000) + 3600 }, "wrong-secret-wrong-secret-wrong-secret!!");
+      assertEquals((await adminCall(forged, "dashboard.get")).status, 401);
+      if (env.JWT_SECRET) {
+        const expired = await hs256({ sub: owner.id, role: "authenticated", aal: "aal2", exp: Math.floor(Date.now() / 1000) - 60, iss: `${API}/auth/v1` }, env.JWT_SECRET);
+        assertEquals((await adminCall(expired, "dashboard.get")).status, 401);
+        // 서명은 유효하지만 존재하지 않는 세션/사용자: Auth 서버 재확인에서 거부
+        const ghost = await hs256({ sub: crypto.randomUUID(), role: "authenticated", aal: "aal2", exp: Math.floor(Date.now() / 1000) + 600, iss: `${API}/auth/v1` }, env.JWT_SECRET);
+        assertEquals((await adminCall(ghost, "dashboard.get")).status, 401);
+      }
+      const aal1 = await adminCall(aal1Owner.aal1, "dashboard.get");
+      assertEquals(aal1.status, 403);
+      assertEquals(aal1.json.error, "mfa_required");
+      assertEquals((await adminCall(owner.aal1, "dashboard.get")).json.error, "mfa_required");
+      assertEquals((await adminCall(stranger.aal2!, "dashboard.get")).status, 403);
+      assertEquals((await adminCall(disabled.aal2!, "dashboard.get")).status, 403);
+      const ok = await adminCall(owner.aal2!, "dashboard.get");
+      assertEquals(ok.status, 200);
+      assertEquals(ok.headers.get("cache-control"), "no-store");
+      const fake = await adminCall(editor.aal2!, "settings.update", { registration_lookup_enabled: true, qna_submission_enabled: true, actor: owner.id });
+      assertEquals(fake.status, 403, "editor cannot use owner action even with forged actor in payload");
+      for (const a of ["participants.export", "participants.assignmentTemplate", "groups.publishAll", "admins.list", "audit.list"]) {
+        assertEquals((await adminCall(editor.aal2!, a, { expected_revision: 0 })).status, 403, a);
+      }
+      assertEquals((await adminCall(owner.aal2!, "no.such.action")).status, 400);
+    });
+
+    await t.step("공지/FAQ: 저장·충돌 409·발행·공개 반영", async () => {
+      const id = crypto.randomUUID();
+      const c = await adminCall(editor.aal2!, "notices.save", { id, expected_row_version: null, data: { title: `가상공지-${RUN}`, body: "본문", is_published: false } });
+      assertEquals(c.status, 200);
+      const again = await adminCall(editor.aal2!, "notices.save", { id, expected_row_version: null, data: { title: "x", body: "x" } });
+      assertEquals(again.status, 409, "duplicate click");
+      const anon = createClient(API, PUB, opts);
+      assertEquals((await anon.from("saeteo_notices").select("id").eq("id", id)).data?.length, 0, "draft hidden");
+      const pub = await adminCall(editor.aal2!, "notices.publish", { id, expected_row_version: 0 });
+      assertEquals(pub.status, 200);
+      assertEquals((await anon.from("saeteo_notices").select("id").eq("id", id)).data?.length, 1, "published visible");
+      const stale = await adminCall(owner.aal2!, "notices.save", { id, expected_row_version: 0, data: { title: "덮어쓰기", body: "x" } });
+      assertEquals(stale.status, 409);
+      const unpub = await adminCall(editor.aal2!, "notices.unpublish", { id, expected_row_version: 1 });
+      assertEquals(unpub.status, 200);
+      assertEquals((await anon.from("saeteo_notices").select("id").eq("id", id)).data?.length, 0, "unpublish reflected");
+      assertEquals((await adminCall(editor.aal2!, "notices.delete", { id, expected_row_version: 2 })).status, 200);
+      const fid = crypto.randomUUID();
+      const f = await adminCall(editor.aal2!, "publicQa.save", { id: fid, expected_row_version: null, data: { kind: "faq", category: "기타", question: `가상FAQ-${RUN}?`, answer: "답", sort_order: 99, is_published: true } });
+      assertEquals(f.status, 200);
+      assertEquals((await anon.from("saeteo_public_qa").select("id").eq("id", fid)).data?.length, 1);
+      const badKind = await adminCall(editor.aal2!, "publicQa.save", { id: crypto.randomUUID(), expected_row_version: null, data: { kind: "x", question: "q", answer: "a" } });
+      assertEquals(badKind.status, 400);
+    });
+
+    const rows = [
+      { application_ref: `T-${RUN}-1`, name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed" },
+      { application_ref: `T-${RUN}-2`, name: "가상동명", phone_last4: "1111", department: "가상학과", application_status: "confirmed" },
+      { application_ref: `T-${RUN}-3`, name: "가상동명", phone_last4: "1111", department: "다른가상학과", application_status: "pending" },
+      { application_ref: `T-${RUN}-4`, name: "가상취소", phone_last4: "4444", department: "가상학과", application_status: "cancelled" },
+    ];
+
+    await t.step("명단 CSV 미리보기/일괄 등록/개별 수정", async () => {
+      const bad = await adminCall(editor.aal2!, "participants.importPreview", { rows: [...rows, { ...rows[0], application_ref: `T-${RUN}-9`, phone_last4: "12" }] });
+      assertEquals(bad.status, 200);
+      const results = (bad.json.result as { rows: { result: string; warning?: string }[] }).rows;
+      assertEquals(results.map((r) => r.result), ["new", "new", "new", "new", "error"]);
+      assert(results[1].warning, "same name+suffix warning");
+      assertEquals((await adminCall(editor.aal2!, "participants.importCommit", { rows: [...rows, { ...rows[0], application_ref: `T-${RUN}-9`, phone_last4: "12" }] })).status, 400);
+      const ok = await adminCall(editor.aal2!, "participants.importCommit", { rows });
+      assertEquals(ok.status, 200);
+      assertEquals(ok.json.result, { created: 4, updated: 0, unchanged: 0 });
+      assertEquals((await adminCall(editor.aal2!, "participants.importPreview", { rows: [rows[0]] })).json.result, {
+        rows: [{ row: 1, application_ref: rows[0].application_ref, result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed" }, expected_row_version: 0, warning: null }],
+      });
+      const list = await adminCall(editor.aal2!, "participants.list", { q: "가상동명", field: "name" });
+      assertEquals((list.json.result as { total: number }).total, 2);
+      const tooMany = await adminCall(editor.aal2!, "participants.importPreview", { rows: Array.from({ length: 201 }, () => rows[0]) });
+      assertEquals(tooMany.status, 400);
+    });
+
+    await t.step("공개 신청 조회: 토글·앞자리 0·동명이인·최소 응답·요청 제한", async () => {
+      const off = await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "0007", captcha_token: CAPTCHA });
+      assertEquals(off.json, { ok: false, error: "현재 조회 준비 중입니다." });
+      assertEquals((await adminCall(owner.aal2!, "settings.update", { registration_lookup_enabled: true, qna_submission_enabled: false })).status, 200);
+      const noCaptcha = await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "0007" });
+      assertEquals(noCaptcha.status, 400);
+      const ok = await call("participant-lookup", { mode: "lookup", name: " 가상학생 ", phone: "0007", captcha_token: CAPTCHA });
+      assertEquals(ok.status, 200);
+      assertEquals(ok.json, { ok: true, items: [["신청 상태", "참가 확정"]] });
+      assertEquals(ok.headers.get("cache-control"), "no-store");
+      const dup = await call("participant-lookup", { mode: "lookup", name: "가상동명", phone: "1111", captcha_token: CAPTCHA });
+      const miss = await call("participant-lookup", { mode: "lookup", name: "없는가상인", phone: "2222", captcha_token: CAPTCHA });
+      assertEquals(dup.status, miss.status);
+      assertEquals(dup.json, miss.json, "duplicate and missing identical");
+      assertEquals(dup.json.ok, false);
+      const cancelled = await call("participant-lookup", { mode: "lookup", name: "가상취소", phone: "4444", captcha_token: CAPTCHA });
+      assertEquals(cancelled.json, { ok: true, items: [["신청 상태", "취소"]] });
+      const malformed = await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "7", captcha_token: CAPTCHA });
+      assertEquals(malformed.status, 400);
+      const badMode = await call("participant-lookup", { mode: "dump", name: "가상학생", phone: "0007", captcha_token: CAPTCHA });
+      assertEquals(badMode.status, 400);
+      // 같은 입력 조합 5회/10분: 위에서 가상학생/0007 1회 → 4회 더 허용, 그다음 429 (mode 통합)
+      const statuses: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        statuses.push((await call("participant-lookup", { mode: i % 2 ? "group" : "lookup", name: "가상학생", phone: "0007", captcha_token: CAPTCHA })).status);
+      }
+      // group 토글 OFF면 CAPTCHA/제한 전에 '준비 중' 응답이므로 lookup 요청만 카운트됨 → lookup 3회 추가 = 총 4회
+      assertEquals(statuses.filter((s) => s === 429).length, 0);
+      const s5 = await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "0007", captcha_token: CAPTCHA });
+      assertEquals(s5.status, 200);
+      const s6 = await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "0007", captcha_token: CAPTCHA });
+      assertEquals(s6.status, 429, "input bucket exhausted");
+      assertEquals(s6.json.error, "rate_limited");
+    });
+
+    let revision = 0;
+    await t.step("조 편성: 미리보기 오류·확인 필수·stale 409·전체 반영·자동 비공개", async () => {
+      const sum = await adminCall(editor.aal2!, "groups.summary");
+      revision = ((sum.json.result as { settings: { group_revision: number } }).settings.group_revision);
+      const badRows = [
+        { application_ref: rows[0].application_ref, group_code: "G01", group_name: "1조" },
+        { application_ref: rows[2].application_ref, group_code: "G02", group_name: "2조" },
+      ];
+      const prev = await adminCall(editor.aal2!, "groups.importPreview", { rows: badRows });
+      const pr = prev.json.result as { errors: unknown[]; missing_confirmed_refs: string[]; group_revision: number };
+      assertEquals(pr.errors.length, 1, "pending participant flagged");
+      assertEquals(pr.missing_confirmed_refs, [rows[1].application_ref]);
+      const good = [
+        { application_ref: rows[0].application_ref, group_code: "G01", group_name: "1조" },
+        { application_ref: rows[1].application_ref, group_code: "G02", group_name: "2조" },
+      ];
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { rows: good, expected_revision: revision })).status, 400, "confirm required");
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { rows: badRows, expected_revision: revision, confirm_replace_all: true })).status, 400);
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { rows: good, expected_revision: revision + 7, confirm_replace_all: true })).status, 409);
+      const ap = await adminCall(editor.aal2!, "groups.applyBatch", { rows: good, expected_revision: revision, confirm_replace_all: true });
+      assertEquals(ap.status, 200);
+      revision = (ap.json.result as { group_revision: number }).group_revision;
+      const s = await adminCall(editor.aal2!, "groups.summary");
+      const sr = s.json.result as { unassigned_confirmed: number; settings: { group_lookup_enabled: boolean } };
+      assertEquals(sr.unassigned_confirmed, 0);
+      assertEquals(sr.settings.group_lookup_enabled, false, "upload does not auto-publish");
+      assertEquals((await adminCall(editor.aal2!, "groups.publishAll", { expected_revision: revision })).status, 403);
+    });
+
+    await t.step("조 발표 후 본인 조명만, 동명이인 거부, 명단 변경 시 자동 종료", async () => {
+      const pre = await call("participant-lookup", { mode: "group", name: "가상동명", phone: "1111", captcha_token: CAPTCHA });
+      assertEquals(pre.json, { ok: false, error: "현재 조회 준비 중입니다." });
+      assertEquals((await adminCall(owner.aal2!, "groups.publishAll", { expected_revision: revision - 1 })).status, 409);
+      assertEquals((await adminCall(owner.aal2!, "groups.publishAll", { expected_revision: revision })).status, 200);
+      const dup = await call("participant-lookup", { mode: "group", name: "가상동명", phone: "1111", captcha_token: CAPTCHA });
+      assertEquals(dup.json.ok, false, "duplicate name+suffix cannot reveal group");
+      const tmpl = await adminCall(owner.aal2!, "participants.assignmentTemplate");
+      assertEquals((tmpl.json.result as { rows: unknown[] }).rows.length, 2);
+      // 개별 수정(학과만)은 스냅샷 유지
+      const list = await adminCall(editor.aal2!, "participants.list", { q: rows[1].application_ref, field: "application_ref" });
+      const p = (list.json.result as { items: { id: string; row_version: number }[] }).items[0];
+      const fix = await adminCall(editor.aal2!, "participants.save", { id: p.id, expected_row_version: p.row_version, data: { ...rows[1], department: "교정가상학과" } });
+      assertEquals(fix.status, 200);
+      assertEquals((await adminCall(editor.aal2!, "participants.save", { id: p.id, expected_row_version: p.row_version, data: rows[1] })).status, 409, "stale edit");
+      const settings1 = await adminCall(editor.aal2!, "settings.get");
+      assertEquals((settings1.json.result as { group_lookup_enabled: boolean }).group_lookup_enabled, true);
+      const cancel = await adminCall(editor.aal2!, "participants.cancel", { id: p.id, expected_row_version: p.row_version + 1 });
+      assertEquals(cancel.status, 200);
+      const settings2 = await adminCall(editor.aal2!, "settings.get");
+      assertEquals((settings2.json.result as { group_lookup_enabled: boolean }).group_lookup_enabled, false, "roster change closes announcement");
+    });
+
+    await t.step("익명 문의: 접수 토글·접수번호 1회·답변 확인·마감 후 확인", async () => {
+      const closed = await call("qna-submit", { category: "기타", question: "가상 질문", captcha_token: CAPTCHA });
+      assertEquals(closed.json.ok, false);
+      await adminCall(owner.aal2!, "settings.update", { registration_lookup_enabled: true, qna_submission_enabled: true });
+      assertEquals((await call("qna-submit", { category: "해킹", question: "x", captcha_token: CAPTCHA })).status, 400);
+      const sub = await call("qna-submit", { category: "기타", question: `가상 질문 ${RUN}`, captcha_token: CAPTCHA });
+      assertEquals(sub.status, 200);
+      const ticket = sub.json.ticket_code as string;
+      assert(/^[A-Za-z0-9_-]{22}$/.test(ticket));
+      const { data: stored } = await svc.from("saeteo_qna_private").select("ticket_hash");
+      assert(!(stored ?? []).some((r) => r.ticket_hash.includes(ticket)), "only hash stored");
+      const r1 = await call("qna-result", { ticket_code: ticket, captcha_token: CAPTCHA });
+      assertEquals(r1.json.status, "pending");
+      const wrong = await call("qna-result", { ticket_code: "B".repeat(22), captcha_token: CAPTCHA });
+      assertEquals(wrong.json, { ok: false, error: "확인할 수 없습니다. 접수번호를 확인해 주세요." });
+      const list = await adminCall(editor.aal2!, "questions.list", { status: "pending" });
+      const q = (list.json.result as { items: { id: string; row_version: number; ticket_hash?: string }[] }).items[0];
+      assertEquals(q.ticket_hash, undefined, "admin list excludes ticket hash");
+      assertEquals((await adminCall(editor.aal2!, "questions.answer", { id: q.id, expected_row_version: q.row_version, answer: "가상 답변" })).status, 200);
+      await adminCall(owner.aal2!, "settings.update", { registration_lookup_enabled: false, qna_submission_enabled: false });
+      const r2 = await call("qna-result", { ticket_code: ticket, captcha_token: CAPTCHA });
+      assertEquals([r2.json.status, r2.json.answer], ["answered", "가상 답변"]);
+      const noCheck = await adminCall(editor.aal2!, "questions.publishPublic", { id: q.id, expected_row_version: q.row_version + 1, public_id: crypto.randomUUID(), question: "공개용 질문", answer: "공개용 답변" });
+      assertEquals(noCheck.status, 400, "personal info confirmation required");
+      const pub = await adminCall(editor.aal2!, "questions.publishPublic", { id: q.id, expected_row_version: q.row_version + 1, public_id: crypto.randomUUID(), question: "공개용 질문", answer: "공개용 답변", confirmed_no_personal_info: true, publish: false });
+      assertEquals(pub.status, 200);
+    });
+
+    await t.step("운영진 계정/감사로그", async () => {
+      const last = await adminCall(owner.aal2!, "admins.disable", { user_id: aal1Owner.id });
+      assertEquals(last.status, 200);
+      const self = await adminCall(owner.aal2!, "admins.disable", { user_id: owner.id });
+      assertEquals(self.status, 409, "last active owner protected");
+      const add = await adminCall(owner.aal2!, "admins.save", { email: stranger.email, display_name: "가상 신규", role: "editor" });
+      assertEquals(add.status, 200);
+      assertEquals((await adminCall(stranger.aal2!, "dashboard.get")).status, 200, "newly added editor works");
+      const list = await adminCall(owner.aal2!, "admins.list");
+      assertEquals((list.json.result as { items: unknown[] }).items.length, 5);
+      const audit = await adminCall(owner.aal2!, "audit.list");
+      const txt = JSON.stringify(audit.json);
+      for (const secretish of ["가상학생", "가상동명", "0007", "가상 질문", "가상 답변"]) assert(!txt.includes(secretish), "audit excludes PII/text");
+      assert((audit.json.result as { total: number }).total > 10);
+    });
+
+    // 정리: 합성 사용자 삭제(데이터는 다음 db reset으로 제거)
+    for (const u of [owner, editor, stranger, disabled, aal1Owner]) {
+      await svc.from("saeteo_admins").delete().eq("user_id", u.id);
+    }
+  });
+}

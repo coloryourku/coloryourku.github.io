@@ -10,15 +10,20 @@
 <!-- 문자·카카오톡 미리보기에 보이는 제목과 설명입니다. 필요하면 content 안의 글자를 바꾸세요. -->
 <meta property="og:title" content="2027 보건과학대학 새내기새로배움터 초대장">
 <meta property="og:description" content="봉투를 눌러 편지를 열어 보세요.">
+<!-- 공지·FAQ·조회·질문 연결 (공개 URL·publishable key·Turnstile site key만, config.js) -->
+<script src="./config.js"></script>
+<script src="./public-api.js"></script>
+<link rel="stylesheet" href="./public.css">
 
 <!-- ╔══════════════════════════════════════════════════════════════╗
      ║  운영진 수정 영역 : 행사 정보는 모두 여기에서만 고칩니다.        ║
      ╚══════════════════════════════════════════════════════════════╝ -->
 <script>
-/* [API 주소] 구글 Apps Script 웹 앱 주소를 따옴표 안에 넣으면 조 편성·신청 정보 조회가 켜집니다.
-   비어 있으면 입력란과 버튼이 비활성화되고 "준비 중입니다."가 표시됩니다.
-   주의: 참가자 명단이나 연락처는 이 파일에 절대 넣지 마세요. */
-const LOOKUP_API = '';
+/* [API 연결] 공지·FAQ·조회·질문 연결은 config.js에서 설정합니다(공개 주소와 공개용 키만).
+   설정이 비어 있으면 아래 SAETEO의 원본 문구가 미리보기로 보이고, 조회·질문은 "준비 중입니다."로 표시됩니다.
+   연결되면 공지·FAQ는 관리자 페이지(admin.html)에서 발행한 내용으로 바뀌며 이 파일을 고칠 필요가 없습니다.
+   주의: 참가자 명단·연락처·비밀키는 이 파일과 config.js에 절대 넣지 마세요. */
+const LOOKUP_API = window.SaeteoAPI && window.SaeteoAPI.configured ? 'edge' : '';
 
 /* [카카오톡에서 열었을 때] true면 카카오톡 안에서 링크를 눌러도 사파리·크롬 같은 기본 브라우저로 자동으로 넘어갑니다.
    카카오톡 안에서 그대로 보여 주려면 false로 바꾸세요. */
@@ -744,6 +749,43 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
       ...S.faq.map(x => h('details', null, h('summary', x.q), h('p', x.a))));
   }
 
+  /* ───────── 1-1. 관리자 페이지에서 발행한 공지·FAQ·공개 Q&A 불러오기 ─────────
+     연결되면 원본 문구 대신 DB의 발행된 내용만 보여 줍니다. 실패하면 예전 문구를 되살리지 않고 오류·재시도를 표시합니다.
+     안내 화면·FAQ 화면에 들어올 때, 탭으로 돌아올 때, 화면이 열려 있으면 45초마다 다시 불러옵니다. */
+  const live = LOOKUP_API ? window.SaeteoAPI : null;
+  const qnaBox = h('div');
+  let contentAt = 0, contentBusy = false;
+  const qaItem = x => h('details', null, h('summary', x.question), h('p', x.answer));
+  const renderContent = ({ notices, qa }) => {
+    const home = notices.filter(n => n.show_home && n.home_summary);
+    $('#home-notices').replaceChildren(...(home.length ? home.map(n => h('p', n.home_summary)) : [h('p', '새 공지가 없습니다.')]));
+    const faq = qa.filter(x => x.kind === 'faq'), pub = qa.filter(x => x.kind === 'qna');
+    $('#faq').replaceChildren(
+      h('h3', '공지사항'),
+      ...(notices.length ? notices.map(n => h('details', null, h('summary', n.title), h('p', n.body))) : [h('p', '등록된 공지가 없습니다.')]),
+      h('h3', '자주 묻는 질문'),
+      ...(faq.length ? faq.map(qaItem) : [h('p', '등록된 질문이 없습니다.')]),
+      ...(pub.length ? [h('h3', '공개 Q&A'), ...pub.map(qaItem)] : []),
+      qnaBox);
+  };
+  const contentError = () => {
+    const retry = h('button', '다시 불러오기'); retry.type = 'button'; retry.className = 'btn';
+    retry.onclick = () => loadContent(true);
+    $('#home-notices').replaceChildren(h('p', '공지를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.'));
+    $('#faq').replaceChildren(h('h3', '공지사항'), h('p', '공지와 FAQ를 불러오지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.'), retry, qnaBox);
+  };
+  const loadContent = force => {
+    if (!live || contentBusy || (!force && Date.now() - contentAt < 20000)) return;
+    contentBusy = true;
+    live.content().then(d => { contentAt = Date.now(); renderContent(d); }, () => { if (!contentAt) contentError(); })
+      .finally(() => { contentBusy = false; });
+  };
+  if (live) {
+    $('#home-notices').replaceChildren(h('p', '공지를 불러오고 있습니다.'));
+    $('#faq').replaceChildren(h('h3', '공지사항'), h('p', '공지와 FAQ를 불러오고 있습니다.'), qnaBox);
+    loadContent(true);
+  } else $('#faq').append(qnaBox);
+
   // 안내 페이지 행사명 두 줄의 양 끝을 맞춥니다. 긴 줄을 기준으로 짧은 줄의 자간을 넓힙니다.
   // 글꼴마다 글자 폭이 달라 실제 글꼴로 재고, em 단위로 넣어 화면 크기가 바뀌어도 유지됩니다.
   const TIGHT = -.045; // 긴 줄의 자간(em). 0에 가까울수록 두 줄 모두 넓어집니다.
@@ -1111,39 +1153,180 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
   $('.shut', sheet).onclick = closeSheet;
   addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
-  /* ───────── 9. 신청 정보와 조 편성 조회 (기존 코드) ───────── */
-  document.querySelectorAll('form[data-mode]').forEach(f => {
+  /* ───────── 9. 신청 정보와 조 편성 조회 ─────────
+     이름과 전화번호 뒷자리 4개만 입력합니다(개인 조회코드 없음). 서버가 자동 입력 방지·요청 제한·동명이인을 검사하고
+     신청 상태 또는 발표된 조 이름만 돌려줍니다. 결과는 다른 화면으로 나가면 지워집니다. */
+  const busyBtn = (btn, on, label) => {
+    btn.disabled = on; btn.textContent = on ? label.busy : label.idle;
+    if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy');
+  };
+  const showRows = (res, rows) => {
+    const dl = document.createElement('dl');
+    for (const [k, v] of rows) {
+      const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = k; dd.textContent = v; row.append(dt, dd); dl.append(row);
+    }
+    res.replaceChildren(dl); res.hidden = false; res.focus({ preventScroll: true });
+    res.scrollIntoView({ block: 'nearest' });
+  };
+  const captchaBox = before => { const b = document.createElement('div'); b.className = 'cf'; b.hidden = true; before.before(b); return b; };
+  const NO_CAPTCHA = '자동 입력 방지 확인을 하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+  const NO_NET = '연결하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+
+  const lookups = [...document.querySelectorAll('form[data-mode]')].map(f => {
     const msg = f.querySelector('.msg'), btn = f.querySelector('button'), res = f.nextElementSibling;
-    const group = f.dataset.mode === 'group', label = btn.textContent;
-    if (!LOOKUP_API) { msg.textContent = group ? '조 편성 조회는 준비 중입니다.' : '신청 정보 조회는 준비 중입니다.'; return; }
-    msg.textContent = '';
+    const group = f.dataset.mode === 'group', label = { idle: btn.textContent, busy: '조회하고 있습니다.' };
     const name = f.elements.name, phone = f.elements.phone;
-    name.disabled = phone.disabled = btn.disabled = false;
+    const ready = group ? '조 편성 조회는 준비 중입니다.' : '신청 정보 조회는 준비 중입니다.';
+    let busy = false;
+    const api = {
+      group,
+      setOpen(open, note) { if (busy) return; name.disabled = phone.disabled = btn.disabled = !open; msg.textContent = open ? '' : (note || ready); },
+      clear() { res.hidden = true; res.replaceChildren(); phone.value = ''; if (!btn.disabled) msg.textContent = ''; },
+    };
+    if (!LOOKUP_API) { msg.textContent = ready; return api; }
+    msg.textContent = '조회 가능 여부를 확인하고 있습니다.';
+    const captcha = new SaeteoAPI.Captcha(captchaBox(btn), group ? 'group' : 'lookup');
     f.addEventListener('submit', async e => {
       e.preventDefault();
-      if (btn.disabled) return;
+      if (busy || btn.disabled) return;
       res.hidden = true; res.replaceChildren(); msg.textContent = '';
       if (!name.value.trim()) { msg.textContent = '이름을 입력해 주세요.'; name.focus(); return; }
       if (!/^\d{4}$/.test(phone.value)) { msg.textContent = '전화번호 뒷자리 4개를 숫자로 입력해 주세요.'; phone.focus(); return; }
-      btn.disabled = true; btn.textContent = '조회하고 있습니다.';
+      busy = true; busyBtn(btn, true, label);
       try {
-        const r = await fetch(LOOKUP_API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ name: name.value, phone: phone.value, mode: f.dataset.mode }) });
-        const d = await r.json();
+        let token;
+        try { token = await captcha.token(); } catch (err) { msg.textContent = NO_CAPTCHA; return; }
+        const d = await SaeteoAPI.post('participant-lookup', { mode: f.dataset.mode, name: name.value, phone: phone.value, captcha_token: token });
         if (!d.ok) msg.textContent = d.error || '잠시 후 다시 시도해 주세요.';
-        else if (!d.items.length) msg.textContent = group ? '조 편성이 아직 발표되지 않았습니다.' : '신청이 확인되었습니다.';
-        else {
-          const dl = document.createElement('dl');
-          for (const [k, v] of d.items) {
-            const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
-            dt.textContent = k; dd.textContent = v; row.append(dt, dd); dl.append(row);
-          }
-          res.append(dl); res.hidden = false; res.focus({ preventScroll: true });
-          res.scrollIntoView({ block: 'nearest' });
-        }
-      } catch (err) { msg.textContent = '연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'; }
-      btn.disabled = false; btn.textContent = label;
+        else if (!d.items || !d.items.length) msg.textContent = group ? '조 편성이 아직 발표되지 않았습니다.' : '신청이 확인되었습니다.';
+        else showRows(res, d.items);
+      } catch (err) { msg.textContent = NO_NET; }
+      finally { busy = false; busyBtn(btn, false, label); }
     });
+    return api;
   });
+
+  /* ───────── 9-1. 익명 질문하기 · 답변 확인 (공지사항 · FAQ 화면 아래) ─────────
+     개인정보를 받지 않습니다. 접수번호는 질문을 보낸 직후 한 번만 보여 주며, 참가자 조회와는 관계없습니다. */
+  const CATS = ['일정', '준비물', '신청', '조 편성', '기타'];
+  const field = (tag, id, labelText, attrs) => {
+    const l = h('label', labelText); l.htmlFor = id;
+    const el = document.createElement(tag); el.id = id;
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    return [l, el];
+  };
+  const [catL, cat] = field('select', 'qna-cat', '분류', {});
+  cat.append(...CATS.map(c => { const o = document.createElement('option'); o.value = o.textContent = c; return o; }));
+  const [qL, q] = field('textarea', 'qna-q', '질문 내용', { maxlength: '3000', rows: '5', autocomplete: 'off' });
+  const askBtn = h('button', '질문 보내기'); askBtn.className = 'btn';
+  const askMsg = h('p'); askMsg.className = 'msg'; askMsg.setAttribute('role', 'status');
+  const ask = h('form', null, catL, cat, qL, q, askBtn, askMsg); ask.noValidate = true;
+  const ticketRes = h('div'); ticketRes.className = 'res'; ticketRes.tabIndex = -1; ticketRes.hidden = true;
+  const [tL, ticketIn] = field('input', 'qna-ticket', '접수번호', { maxlength: '22', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
+  const checkBtn = h('button', '답변 확인'); checkBtn.className = 'btn';
+  const checkMsg = h('p'); checkMsg.className = 'msg'; checkMsg.setAttribute('role', 'status');
+  const check = h('form', null, tL, ticketIn, checkBtn, checkMsg); check.noValidate = true;
+  const answerRes = h('div'); answerRes.className = 'res'; answerRes.tabIndex = -1; answerRes.hidden = true;
+  qnaBox.className = 'qna';
+  qnaBox.append(
+    h('h3', '질문하기'),
+    h('p', '궁금한 점을 익명으로 남기면 운영진이 답변합니다. 이름·연락처·학번 같은 개인정보는 적지 마세요.\n질문은 공개되지 않습니다. 여러 학생에게 도움이 될 내용은 운영진이 개인정보를 뺀 공개용 문구로 따로 정리해 FAQ에 올릴 수 있습니다.'),
+    ask, ticketRes,
+    h('h3', '답변 확인'),
+    h('p', '질문을 보낼 때 받은 접수번호로 답변을 확인합니다. 접수번호를 잃어버리면 확인할 수 없으니 새로 질문해 주세요.'),
+    check, answerRes);
+  const askLabel = { idle: '질문 보내기', busy: '보내고 있습니다.' }, checkLabel = { idle: '답변 확인', busy: '확인하고 있습니다.' };
+  const setAsk = (open, note) => { cat.disabled = q.disabled = askBtn.disabled = !open; askMsg.textContent = open ? '' : note; };
+  const setCheck = open => { ticketIn.disabled = checkBtn.disabled = !open; checkMsg.textContent = open ? '' : '답변 확인은 준비 중입니다.'; };
+  if (!LOOKUP_API) { setAsk(false, '질문하기는 준비 중입니다.'); setCheck(false); }
+  else {
+    setAsk(false, '질문 접수 여부를 확인하고 있습니다.');
+    const askCaptcha = new SaeteoAPI.Captcha(captchaBox(askBtn), 'qna_submit');
+    const checkCaptcha = new SaeteoAPI.Captcha(captchaBox(checkBtn), 'qna_result');
+    let asking = false, checking = false;
+    ask.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (asking || askBtn.disabled) return;
+      ticketRes.hidden = true; ticketRes.replaceChildren(); askMsg.textContent = '';
+      const text = q.value.trim();
+      if (!text) { askMsg.textContent = '질문 내용을 입력해 주세요.'; q.focus(); return; }
+      if ([...text].length > 3000) { askMsg.textContent = '질문은 3000자 이내로 입력해 주세요.'; q.focus(); return; }
+      asking = true; busyBtn(askBtn, true, askLabel);
+      try {
+        let token;
+        try { token = await askCaptcha.token(); } catch (err) { askMsg.textContent = NO_CAPTCHA; return; }
+        const d = await SaeteoAPI.post('qna-submit', { category: cat.value, question: text, captcha_token: token });
+        if (!d.ok || typeof d.ticket_code !== 'string') { askMsg.textContent = d.error || '잠시 후 다시 시도해 주세요.'; return; }
+        q.value = '';
+        const code = h('dd', d.ticket_code); code.className = 'ticket';
+        const copy = h('button', '접수번호 복사'); copy.type = 'button'; copy.className = 'btn';
+        copy.onclick = () => navigator.clipboard && navigator.clipboard.writeText(d.ticket_code)
+          .then(() => { copy.textContent = '복사했습니다'; }, () => { copy.textContent = '길게 눌러 직접 복사해 주세요'; });
+        const row = h('div', null, h('dt', '접수번호'), code), dl = h('dl', null, row);
+        ticketRes.replaceChildren(dl, h('p', '이 접수번호는 지금 한 번만 보여 드립니다. 복사하거나 적어 두세요.\n이 화면을 벗어나면 다시 볼 수 없습니다.'), copy);
+        ticketRes.hidden = false; ticketRes.focus({ preventScroll: true }); ticketRes.scrollIntoView({ block: 'nearest' });
+      } catch (err) { askMsg.textContent = NO_NET; }
+      finally { asking = false; busyBtn(askBtn, false, askLabel); }
+    });
+    check.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (checking || checkBtn.disabled) return;
+      answerRes.hidden = true; answerRes.replaceChildren(); checkMsg.textContent = '';
+      const t = ticketIn.value.trim();
+      if (!/^[A-Za-z0-9_-]{22}$/.test(t)) { checkMsg.textContent = '접수번호 22자리를 정확히 입력해 주세요.'; ticketIn.focus(); return; }
+      checking = true; busyBtn(checkBtn, true, checkLabel);
+      try {
+        let token;
+        try { token = await checkCaptcha.token(); } catch (err) { checkMsg.textContent = NO_CAPTCHA; return; }
+        const d = await SaeteoAPI.post('qna-result', { ticket_code: t, captcha_token: token });
+        if (!d.ok) { checkMsg.textContent = d.error || '잠시 후 다시 시도해 주세요.'; return; }
+        const status = { pending: '답변 대기', answered: '답변 완료', closed: '종료' }[d.status] || '확인 중';
+        showRows(answerRes, [['상태', status], ['질문', d.question || ''], ['답변', d.answer || '아직 답변이 등록되지 않았습니다.']]);
+      } catch (err) { checkMsg.textContent = NO_NET; }
+      finally { checking = false; busyBtn(checkBtn, false, checkLabel); }
+    });
+    setCheck(true);
+  }
+  const clearQna = () => {
+    ticketRes.hidden = answerRes.hidden = true; ticketRes.replaceChildren(); answerRes.replaceChildren();
+    ticketIn.value = ''; askMsg.textContent = askBtn.disabled ? askMsg.textContent : ''; checkMsg.textContent = '';
+  };
+
+  /* ───────── 9-2. 공개 상태(조회·질문 접수 열림) 확인과 화면 전환 시 새로 고침 ───────── */
+  let settingsBusy = false;
+  const refreshSettings = () => {
+    if (!LOOKUP_API || settingsBusy) return;
+    settingsBusy = true;
+    SaeteoAPI.settings().then(s => {
+      lookups.forEach(x => x.setOpen(!!(x.group ? s.group_lookup_enabled : s.registration_lookup_enabled)));
+      setAsk(!!s.qna_submission_enabled, '현재 질문 접수 기간이 아닙니다.');
+    }, () => {
+      lookups.forEach(x => x.setOpen(false, NO_NET));
+      setAsk(false, NO_NET);
+    }).finally(() => { settingsBusy = false; });
+  };
+  if (LOOKUP_API) {
+    refreshSettings();
+    let lastView = root.dataset.view;
+    new MutationObserver(() => {
+      const v = root.dataset.view;
+      if (v === lastView) return;
+      if (lastView === 'group' || lastView === 'lookup') lookups.forEach(x => x.clear());
+      if (lastView === 'faq') clearQna();
+      lastView = v;
+      if (v === 'home' || v === 'faq') loadContent();
+      if (v === 'group' || v === 'lookup' || v === 'faq') refreshSettings();
+    }).observe(root, { attributes: true, attributeFilter: ['data-view'] });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      loadContent(); refreshSettings();
+    });
+    setInterval(() => {
+      const v = root.dataset.view;
+      if (document.visibilityState === 'visible' && (v === 'home' || v === 'faq')) loadContent(true);
+    }, 45000);
+  }
 
   /* ───────── 10. 시작 : 항상 봉투 화면부터 ─────────
      주소 끝에 #faq 처럼 화면 이름을 붙인 링크만 해당 화면을 바로 엽니다. */

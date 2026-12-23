@@ -1,0 +1,81 @@
+# ColorYourKU checks — 검증만 수행. 배포·production DB·운영 secret 접근 없음.
+# 필수: 저장소 Settings → Secrets and variables → Actions → Variables 에
+#   SUPABASE_CLI_VERSION = 로컬에서 통과한 정확한 CLI 버전(현재 3.8.0)
+# 액션은 공식 저장소 릴리스 태그를 커밋 SHA로 고정(주석의 태그는 2026-12-23 기준). 업그레이드 시 팀 검토.
+# required status checks: frontend-preflight, local-db-regression
+name: ColorYourKU checks
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  frontend-preflight:
+    name: frontend-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Static preflight (HTML paths, JS syntax, tracked sensitive files, secret patterns)
+        run: python3 scripts/coloryourku_preflight.py --root .
+      - name: Admin CSV unit tests (formula escape, leading zero, status mapping)
+        run: node --test tests/unit/*.test.mjs
+
+  local-db-regression:
+    name: local-db-regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require an exact reviewed Supabase CLI version
+        env:
+          VERSION: ${{ vars.SUPABASE_CLI_VERSION }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Set the repository variable SUPABASE_CLI_VERSION to the exact locally tested CLI version."
+            exit 1
+          fi
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: ${{ vars.SUPABASE_CLI_VERSION }}
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: '2.9.10'
+      - name: Start disposable local Supabase with migrations
+        run: supabase start
+      - name: Run local pgTAP regression suites (never a remote project)
+        run: supabase test db
+      - name: Type-check Edge Functions
+        run: deno check supabase/functions/*/index.ts
+      - name: Serve Edge Functions with throwaway local secrets (Turnstile test keys)
+        run: |
+          scripts/make-local-env.sh
+          nohup supabase functions serve --env-file supabase/functions/.env > /tmp/functions.log 2>&1 &
+          for i in $(seq 1 60); do grep -q 'saeteo-admin' /tmp/functions.log && break; sleep 2; done
+      - name: HTTP API tests (auth/MFA/RLS/CORS/409/429/CSV, synthetic data)
+        run: |
+          supabase db reset --local
+          deno test -A tests/api/api.test.ts
+      - name: CAPTCHA fail-closed test (Turnstile always-fail test secret)
+        run: |
+          pkill -f 'supabase functions serve' || true
+          sed 's/^TURNSTILE_SECRET_KEY=.*/TURNSTILE_SECRET_KEY=2x0000000000000000000000000000000AA/' supabase/functions/.env > /tmp/fail.env
+          nohup supabase functions serve --env-file /tmp/fail.env > /tmp/functions-fail.log 2>&1 &
+          for i in $(seq 1 60); do grep -q 'saeteo-admin' /tmp/functions-fail.log && break; sleep 2; done
+          CAPTCHA_PHASE=fail deno test -A tests/api/api.test.ts
+      - name: Stop local stack
+        if: always()
+        run: supabase stop --no-backup

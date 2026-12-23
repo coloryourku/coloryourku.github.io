@@ -1,0 +1,35 @@
+ColorYourKU v3 verification record
+(개인정보·비밀키·인증정보 없음. 모든 테스트 데이터는 가상 데이터.)
+
+[A] v3 명세 전달 시점 (원본 기록, 구현 이전)
+- Original HTML: 1 page / 4 inline JavaScript scripts passed static preflight.
+- Deliberate negative fixtures: duplicate HTML ID, missing relative path and invalid JavaScript each detected.
+- SQL static contract inspection: 9 tables, 7 restricted functions, 45 pgTAP assertions authored; file references and migration contract matched.
+- No PostgreSQL, Docker or Supabase CLI available in the execution environment at that time. SQL runtime / pgTAP assertions, CI, API, browser rendering and production deployments NOT executed.
+- GitHub organization/domain availability was unverified; no remote account or repository had been created.
+
+[B] 실제 실행한 검증 — 2026-12-23, feature/admin-supabase, 로컬 전용
+환경: macOS, Docker 29.10.2, Supabase CLI 3.8.0 (Postgres 17, Edge Runtime 1.83.0), Node 22.24.0, Deno 2.9.10, Playwright 1.66.1
+- preflight (--root ., admin 필수 모드): PASS — HTML 2, JS 8
+- CSV 유틸 단위 테스트 (node --test): 6/6 PASS
+- pgTAP (supabase test db, 빈 로컬 DB): 109/109 PASS (v3 원본 45 + 관리자 RPC 64)
+- Edge Functions deno check: PASS
+- 실제 HTTP API 테스트 (deno test, Turnstile 공식 테스트 secret): 10/10 단계 PASS
+  CORS·415·413, RLS 직접 접근 거부, 토큰 없음/위조/만료/AAL1/비관리자/비활성 거부, owner/editor 권한,
+  공지·FAQ 409·발행 반영, 명단 CSV 미리보기·원자적 등록, 신청 조회(앞자리 0, 동명이인=미일치 동일 응답, 최소 응답, 429),
+  조 편성 전체 반영(오류·stale 409·자동 비공개)·owner 발표·명단 변경 시 자동 종료, 익명 문의·접수번호·마감 후 확인,
+  마지막 owner 보호, 감사로그 개인정보 없음
+- CAPTCHA fail-closed (Turnstile 항상 실패 테스트 secret): PASS
+- 브라우저 (Playwright): 13/13 PASS — 320/390/768/1140px + WebKit iPhone 13 화면 전환·뒤로 가기·초대장 저장·
+  가로 넘침 없음, API 미구성 시 원본 동작 보존, 관리자 로그인+TOTP → 공지 → 명단 CSV → 조 편성 → 발표 →
+  참가자 조회(Turnstile 테스트 위젯) → 익명 질문/답변 → 작업 이력
+- 커밋 후보 파일 비밀키/민감 파일 검사: 발견 없음
+
+[C] 아직 검증하지 않은 항목 (운영 오픈 전 필수)
+- GitHub Actions CI 실제 실행 (PR에서 확인 예정)
+- 호스팅 Supabase(staging/운영): migration 적용, 게이트웨이 CORS 헤더, saeteo-admin verify_jwt와 프로젝트 JWT 서명키 방식, Auth 초대/비밀번호 재설정 메일, MFA
+- 실제 Turnstile 위젯 키 + TURNSTILE_ALLOWED_HOSTNAMES 검사, 카카오톡 등 인앱 브라우저에서 Turnstile 동작
+- 실제 GitHub Pages 주소(루트/하위 경로)에서 index.html·admin.html
+- 신뢰 가능한 클라이언트 IP 헤더(CLIENT_IP_HEADER) 미설정 → IP 기준 제한 미적용(입력·전역·CAPTCHA 제한만)
+- 범위 밖: xlsx 직접 업로드(CSV UTF-8만), Realtime(45초 주기 재조회로 대체)
+- 운영진 위험 승인(이름+뒷자리 약한 확인), 개인정보 안내·보존/파기 계획

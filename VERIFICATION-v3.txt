@@ -42,9 +42,12 @@ ColorYourKU v3 verification record
   게이트웨이 503(160초)이 됨 — 수정 전 84건 중 3건 재현, 수정(http.ts discardBody) 배포 후 168건 0건,
   배포 이후 로그 5xx·WallClockTime 종료 0건
 - 자동화(Playwright) 브라우저는 실제 Turnstile 토큰을 받지 못함 → 실제 토큰 검증은 사람이 직접 수행(우회 설정 미사용)
+- 관리자 권한(호스팅, 실제 계정 2개, 서버 로그로 확인): 비밀번호만 통과한 AAL1 토큰 → 403 mfa_required(함수 응답),
+  OTP 완료했으나 운영진 미등록 계정 → 403 forbidden, editor의 owner 전용 요청(admins.list) → 403, owner·editor 정상 사용 200
+- 관리 화면 수정: TOTP QR(SVG 원문) 미표시 수정, 로그아웃 후 이전 사용자의 owner 전용 메뉴로 시작하던 문제 수정
 
 [C] 아직 검증하지 않은 항목 (운영 오픈 전 필수)
-- 관리자 실사용 흐름(호스팅): 초대 메일·비밀번호 설정·TOTP 등록, AAL1 403(mfa_required)·비운영진 403·editor의 owner 전용 거부
+- 관리자 페이지에서의 운영진 초대 기능(개발 예정)과 그 초대 메일·비밀번호·OTP 흐름
 - 조 편성 CSV·발표, 익명 문의 접수/답변을 호스팅에서 가상 데이터로 실행 → 오픈 전 테스트 데이터 정리 계획 필요
 - docs/config.js production 값(별도 PR), 실제 GitHub Pages 주소(coloryourku.github.io)에서 index.html·admin.html
 - 카카오톡 등 인앱 브라우저에서 Turnstile 동작

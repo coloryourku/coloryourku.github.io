@@ -78,6 +78,7 @@ async function refreshSession() {
 }
 function endSession(msg) {
   const s = session; session = null; me = { role: null, email: '' };
+  current = 'dashboard'; // 다음 로그인 사용자가 이전 사용자의 메뉴(예: owner 전용)로 시작하지 않도록
   clearTimeout(refreshTimer); clearTimeout(idleTimer);
   if (s) authFetch('/logout', { method: 'POST', token: s.access }).catch(() => {});
   document.querySelector('.who').hidden = true;
@@ -240,7 +241,9 @@ async function enterApp() {
     TABS.filter(t => !t[2] || me.role === 'owner').map(([k, label]) =>
       el('button', { type: 'button', 'data-tab': k, text: label, onclick: () => show(k) })));
   main.replaceChildren(nav, view);
-  show(current, dash);
+  // 권한에 없는 메뉴로는 시작하지 않는다(서버도 거부하지만 화면에 오류를 남기지 않도록)
+  if (!TABS.some(t => t[0] === current && (!t[2] || me.role === 'owner'))) current = 'dashboard';
+  show(current, current === 'dashboard' ? dash : undefined);
 }
 function show(tab, preload) {
   current = tab;

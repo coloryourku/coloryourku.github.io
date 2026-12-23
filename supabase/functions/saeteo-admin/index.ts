@@ -6,6 +6,9 @@ import { HttpError, json, serveJson, UUID_RE } from "../_shared/http.ts";
 import { serviceClient } from "../_shared/env.ts";
 import { type Admin, requireAdmin } from "../_shared/admin-auth.ts";
 import { takeRateLimits } from "../_shared/guard.ts";
+import {
+  FORM_ID_RE, type FormMapping, getFormQuestions, googleStatus, listResponses, responseToRow,
+} from "../_shared/google-forms.ts";
 import type { User } from "npm:@supabase/supabase-js@2.121.0";
 
 type Payload = Record<string, unknown>;
@@ -16,6 +19,7 @@ const OWNER = new Set([
   "participants.assignmentTemplate", "participants.export", "groups.publishAll", "groups.hideAll",
   "settings.update", "admins.list", "admins.save", "admins.disable", "audit.list",
   "admins.invite", "admins.inviteResend", "admins.inviteCancel", "admins.inviteRepair",
+  "forms.questions", "forms.saveConfig",
 ]);
 
 function uuid(v: unknown, field = "id"): string {
@@ -203,6 +207,47 @@ function division(v: unknown, nullable = true): string | null {
   if (typeof v !== "string" || !/^[A-Z]{2,8}$/.test(v)) throw new HttpError(400, "invalid_input", "학부 코드가 올바르지 않습니다.");
   return v;
 }
+const IMPORT_MAX = 1000;
+function formId(v: unknown): string {
+  if (typeof v !== "string") throw new HttpError(400, "invalid_input", "폼 ID가 필요합니다.");
+  // 폼 주소 전체를 붙여 넣어도 /forms/d/<ID>/ 에서 ID만 꺼낸다(응답용 /d/e/ 주소는 편집 ID가 아니므로 거부).
+  const s = v.trim();
+  if (/\/forms\/d\/e\//.test(s)) {
+    throw new HttpError(400, "invalid_input", "응답용 주소(/d/e/...)가 아니라 폼 편집 화면 주소(/forms/d/.../edit)의 ID를 넣어 주세요.");
+  }
+  const m = /\/forms\/d\/([A-Za-z0-9_-]+)/.exec(s);
+  const id = m ? m[1] : s;
+  if (!FORM_ID_RE.test(id)) throw new HttpError(400, "invalid_input", "폼 ID 형식이 올바르지 않습니다.");
+  return id;
+}
+async function formLimits(actor: string): Promise<void> {
+  await takeRateLimits([{ scope: "forms-google:actor", key: actor, limit: 60, windowSeconds: 3600 }]);
+}
+type SnapRow = { row: Record<string, string>; issues: string[]; submitted_at: string };
+/** 연결된 폼의 전체 응답을 명단 행으로 바꾸고, 기존 행은 DB의 현재 신청 상태를 유지한다. hash = 미리보기와 반영 사이 변경 확인. */
+async function formSnapshot(actor: string): Promise<{ title: string; hash: string; rows: SnapRow[] }> {
+  const cfg = await rpc("saeteo_admin_get_form_config", { p_actor: actor }) as
+    { form_id: string | null; form_title: string | null; mapping: FormMapping; phone_mode: "full" | "last4" };
+  if (!cfg.form_id) throw new HttpError(400, "not_configured", "연결된 Google 폼이 없습니다. owner가 먼저 폼을 연결해 주세요.");
+  const responses = await listResponses(cfg.form_id);
+  const rows: SnapRow[] = responses.map((r) => ({ ...responseToRow(r, cfg.mapping, cfg.phone_mode), submitted_at: r.lastSubmittedTime }));
+  const refs = rows.map((x) => x.row.application_ref);
+  const status = new Map<string, string>();
+  for (let i = 0; i < refs.length; i += 500) {
+    const { data, error } = await serviceClient().from("saeteo_participants").select("application_ref,application_status,row_version")
+      .in("application_ref", refs.slice(i, i + 500));
+    if (error) dbError(error);
+    for (const d of data ?? []) status.set(d.application_ref, `${d.application_status}:${d.row_version}`);
+  }
+  for (const x of rows) {
+    const s = status.get(x.row.application_ref);
+    if (s) x.row.application_status = s.split(":")[0]; // 폼 동기화는 기존 신청 상태(참가 확정 등)를 절대 바꾸지 않는다
+  }
+  rows.sort((p, q) => p.row.application_ref < q.row.application_ref ? -1 : 1);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(
+    rows.map((x) => [x.row, x.issues, status.get(x.row.application_ref) ?? null])))));
+  return { title: cfg.form_title ?? "", hash: [...digest].map((b) => b.toString(16).padStart(2, "0")).join(""), rows };
+}
 const PARTICIPANT_COLS = "id,application_ref,name,phone_last4,department,application_status,division_code,group_id,row_version,created_at,updated_at";
 
 function contentHandlers(prefix: "notices" | "publicQa"): Record<string, Handler> {
@@ -322,14 +367,75 @@ const handlers: Record<string, Handler> = {
     rpc("saeteo_admin_cancel_participant", { p_actor: a.userId, p_id: uuid(p.id), p_expected_version: version(p.expected_row_version) }),
   "participants.importPreview": async (p, a) => ({
     rows: await rpc("saeteo_admin_preview_participants", {
-      p_actor: a.userId, p_rows: arr(p.rows, 200).map((r) => pick(obj(r, "row"), PARTICIPANT_FIELDS)),
+      p_actor: a.userId, p_rows: arr(p.rows, IMPORT_MAX).map((r) => pick(obj(r, "row"), PARTICIPANT_FIELDS)),
     }),
   }),
   "participants.importCommit": (p, a) =>
     rpc("saeteo_admin_import_participants", {
       p_actor: a.userId,
-      p_rows: arr(p.rows, 200).map((r) => pick(obj(r, "row"), [...PARTICIPANT_FIELDS, "expected_row_version"])),
+      p_rows: arr(p.rows, IMPORT_MAX).map((r) => pick(obj(r, "row"), [...PARTICIPANT_FIELDS, "expected_row_version", "confirm_change"])),
     }),
+  "participants.stats": (_p, a) => rpc("saeteo_admin_participant_stats", { p_actor: a.userId }),
+
+  /* Google Forms: owner가 폼 연결·질문 매핑, 운영진이 응답 가져오기(미리보기 → 선택 행만 반영). */
+  "forms.status": async (_p, a) => ({
+    ...googleStatus(),
+    config: await rpc("saeteo_admin_get_form_config", { p_actor: a.userId }),
+  }),
+  "forms.questions": async (p, a) => {
+    await formLimits(a.userId);
+    return await getFormQuestions(formId(p.form_id));
+  },
+  "forms.saveConfig": (p, a) => {
+    const m = obj(p.mapping, "mapping");
+    const mapping: Record<string, string | null> = {};
+    for (const k of ["name", "phone", "division", "department"]) {
+      const v = m[k];
+      if (v === null || v === undefined || v === "") mapping[k] = null;
+      else if (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v)) mapping[k] = v;
+      else throw new HttpError(400, "invalid_input", "질문 매핑이 올바르지 않습니다.");
+    }
+    return rpc("saeteo_admin_save_form_config", {
+      p_actor: a.userId, p_expected_version: version(p.expected_row_version),
+      p_form_id: p.form_id === null || p.form_id === "" ? null : formId(p.form_id),
+      p_form_title: typeof p.form_title === "string" ? p.form_title.slice(0, 300) : null,
+      p_mapping: mapping, p_phone_mode: p.phone_mode === "last4" ? "last4" : "full",
+    });
+  },
+  "forms.syncPreview": async (_p, a) => {
+    await formLimits(a.userId);
+    const snap = await formSnapshot(a.userId);
+    const results: unknown[] = [];
+    for (let i = 0; i < snap.rows.length; i += IMPORT_MAX) {
+      const chunk = snap.rows.slice(i, i + IMPORT_MAX).map((x) => x.row);
+      results.push(...(await rpc("saeteo_admin_preview_participants", { p_actor: a.userId, p_rows: chunk }) as unknown[]));
+    }
+    return {
+      form_title: snap.title, snapshot: snap.hash, total: snap.rows.length,
+      items: snap.rows.map((x, i) => ({ ...x.row, submitted_at: x.submitted_at, issues: x.issues, preview: results[i] })),
+    };
+  },
+  "forms.syncCommit": async (p, a) => {
+    await formLimits(a.userId);
+    const picked = arr(p.rows, IMPORT_MAX).map((r) => obj(r, "row"));
+    const snap = await formSnapshot(a.userId);
+    if (typeof p.snapshot !== "string" || p.snapshot !== snap.hash) {
+      throw new HttpError(409, "conflict", "미리보기 이후 폼 응답이나 명단이 바뀌었습니다. 다시 가져오기(미리보기) 해 주세요.");
+    }
+    const byRef = new Map(snap.rows.map((x) => [x.row.application_ref, x]));
+    const seen = new Set<string>();
+    const rows = picked.map((r) => {
+      const ref = String(r.application_ref ?? "");
+      const x = byRef.get(ref);
+      if (!x || seen.has(ref)) throw new HttpError(400, "invalid_input", "선택한 응답을 찾을 수 없습니다. 다시 미리보기 해 주세요.");
+      if (x.issues.length) throw new HttpError(400, "invalid", "오류가 있는 응답은 반영할 수 없습니다.");
+      seen.add(ref);
+      return { ...x.row, expected_row_version: version(r.expected_row_version, true), confirm_change: r.confirm_change === true };
+    });
+    const res = await rpc("saeteo_admin_import_participants", { p_actor: a.userId, p_rows: rows });
+    await rpc("saeteo_admin_mark_form_sync", { p_actor: a.userId });
+    return res;
+  },
   "participants.assignmentTemplate": async (p, a) => {
     const cols = p.include_phone_last4 === true
       ? "application_ref,name,department,division_code,phone_last4" : "application_ref,name,department,division_code";

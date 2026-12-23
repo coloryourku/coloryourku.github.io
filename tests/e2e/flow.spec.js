@@ -3,6 +3,8 @@
 import { test, expect } from '@playwright/test';
 import * as OTPAuth from 'otpauth';
 import { localEnv, rest } from './helpers.js';
+import { xlsx } from './xlsx-fixture.js';
+import http from 'node:http';
 
 const env = localEnv();
 const RUN = Date.now().toString(36);
@@ -78,28 +80,134 @@ test('공개 설정 열기 + 공지 발행 → 참가자 화면 반영', async (
 
 test('신청 명단 CSV: 오류 행 차단 → 수정본 일괄 등록', async () => {
   await admin.getByRole('button', { name: '신청 명단' }).click();
-  await admin.getByRole('button', { name: 'CSV 일괄 가져오기' }).click();
+  await admin.getByRole('button', { name: 'Excel·CSV 가져오기' }).click();
   const header = '신청 ID,이름,전화번호,학부,학과,상태\n';
-  await admin.getByLabel('CSV 파일').setInputFiles(csv('bad.csv', header +
+  await admin.getByLabel('Excel 또는 CSV 파일').setInputFiles(csv('bad.csv', header +
     'E2E-001,가상학생,010-0000-0007,바이오의공학부,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,,다른가상학과,접수\nE2E-004,가상오류,12,,가상학과,\nE2E-005,가상무학부,010-5555-5555,,가상학과,참가 확정\n'));
   await admin.getByRole('button', { name: '파일 읽기' }).click();
   await admin.getByRole('button', { name: '미리보기(검증)' }).click();
   await expect(admin.locator('.pv')).toContainText('오류 2행');
   await expect(admin.locator('.pv')).toContainText('참가 확정자는 학부가 필요합니다');
-  await expect(admin.locator('.pv')).toContainText('동명이인 가능');
-  await expect(admin.locator('.pv button')).toBeDisabled();
+  await expect(admin.locator('.pv')).toContainText('같은 이름+뒷자리가 파일 안에 또 있습니다');
+  await expect(admin.getByRole('button', { name: '선택한 행 저장' })).toBeDisabled();
 
-  await admin.getByLabel('CSV 파일').setInputFiles(csv('good.csv', header +
+  await admin.getByLabel('Excel 또는 CSV 파일').setInputFiles(csv('good.csv', header +
     'E2E-001,가상학생,010-0000-0007,바이오의공학부,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,,다른가상학과,접수\n'));
   await admin.getByRole('button', { name: '파일 읽기' }).click();
   await admin.getByRole('button', { name: '미리보기(검증)' }).click();
   await expect(admin.locator('.pv')).toContainText('오류 없음');
-  await admin.locator('.pv button').click();
+  // 같은 이름+뒷자리 두 행(동명이인)은 기본 제외 → 확인 후 포함
+  await expect(admin.locator('.pv .stat').nth(3)).toContainText('2');
+  for (const ref of ['E2E-002', 'E2E-003']) await admin.getByLabel(`${ref} 저장 선택`).check();
+  await admin.getByRole('button', { name: '선택한 행 저장' }).click();
   await expect(toast()).toContainText('신규 3');
-  await expect(admin.locator('table').first()).toContainText('E2E-003');
-  await expect(admin.locator('table').first()).toContainText('0007');
+  await expect(admin.locator('tr', { hasText: 'E2E-003' })).toBeVisible();
+  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toContainText('0007');
   await expect(admin.locator('tr', { hasText: 'E2E-002' })).toContainText('보건정책관리학부');
   await expect(admin.locator('tr', { hasText: 'E2E-003' })).toContainText('학부 미지정');
+});
+
+test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 차단 → 중복·확정자 보호 → 선택 행만 저장, 학부별 집계', async () => {
+  await admin.getByRole('button', { name: '신청 명단' }).click();
+  const dlp = admin.waitForEvent('download');
+  await admin.getByRole('button', { name: 'Excel 양식 다운로드' }).click();
+  const dl = await dlp;
+  expect(dl.suggestedFilename()).toBe('신청명단_양식.xlsx');
+  const buf = Buffer.concat(await (await dl.createReadStream()).toArray());
+  expect(buf.subarray(0, 2).toString()).toBe('PK');
+  await dl.delete();
+  const H = ['신청 ID(비우면 자동)', '학부', '이름', '전화번호 뒷자리', '학과', '신청 상태'];
+  const file = (name, rows) => ({ name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: xlsx(H, rows) });
+  const upload = async f => {
+    await admin.getByRole('button', { name: 'Excel·CSV 가져오기' }).click();
+    await admin.getByLabel('Excel 또는 CSV 파일').setInputFiles(f);
+    await admin.getByRole('button', { name: '파일 읽기' }).click();
+    await admin.getByRole('button', { name: '미리보기(검증)' }).click();
+  };
+  const ok = [
+    ['', '보건환경융합과학부', '가상엑셀', '0420', '', '접수'],          // 신규(학과 비면 학부 이름)
+    ['E2E-001', '바이오의공학부', '가상학생', '0007', '가상학과', '접수'], // 이미 참가 확정 → 자동 반영 안 함
+    ['', '바이오의공학부', '가상학생', '0007', '', '접수'],              // 같은 이름+뒷자리 이미 있음 → 중복, 기본 제외
+  ];
+  await upload(file('bad.xlsx', [...ok, ['', '바이오의공학부', '가상숫자', 7, '', '접수']]));
+  await expect(admin.locator('.pv')).toContainText('오류 1행');
+  await expect(admin.locator('.pv')).toContainText('Excel 숫자 칸입니다');
+  await expect(admin.getByRole('button', { name: '선택한 행 저장' })).toBeDisabled();
+
+  await upload(file('good.xlsx', ok));
+  const pv = admin.locator('.pv');
+  await expect(pv).toContainText('오류 없음');
+  await expect(pv).toContainText('참가 확정자의 상태·학부 변경 1행은 자동으로 반영하지 않습니다');
+  await expect(pv.locator('tr', { hasText: 'E2E-001' })).toContainText('상태 참가 확정 → 접수');
+  await expect(pv.getByLabel('E2E-001 저장 선택')).not.toBeChecked();
+  await expect(pv.locator('tr', { hasText: '이미 명단에 있습니다' })).toHaveCount(1);
+  await expect(pv).toContainText('선택 1행 저장 예정');
+  await admin.screenshot({ path: 'test-results/flow-xlsx-preview.png', fullPage: true });
+  await admin.getByRole('button', { name: '선택한 행 저장' }).click();
+  await expect(toast()).toContainText('저장 완료: 신규 1, 수정 0');
+  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toContainText('참가 확정');
+  await expect(admin.locator('tr', { hasText: '가상엑셀' })).toContainText('보건환경융합과학부');
+  // 학부 × 상태 집계, 숫자를 누르면 그 조건으로 목록 필터
+  await admin.getByRole('button', { name: '보건환경융합과학부 접수 1명 보기' }).click();
+  await expect(admin.locator('tr', { hasText: '가상엑셀' })).toBeVisible();
+  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toHaveCount(0);
+  await admin.getByRole('button', { name: '전체 전체 4명 보기' }).click();
+  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toBeVisible();
+});
+
+test('Google Forms: owner 폼 연결·질문 매핑 → 응답 가져오기 미리보기 → 저장 → 재가져오기 시 중복 없음 (로컬 가짜 Google 서버)', async () => {
+  // 로컬 함수(.env의 SAETEO_GOOGLE_TEST_BASE)가 이 가짜 서버로만 요청한다. 실제 Google로는 나가지 않는다.
+  const FORM = `1FAIpQLSdE2EForm${RUN}`;
+  const ans = v => ({ textAnswers: { answers: [{ value: v }] } });
+  const responses = [
+    { responseId: `E2Ea${RUN}`, lastSubmittedTime: '2026-12-24T01:00:00Z', answers: { qn: ans('가상폼'), qp: ans('010-3333-0303'), qd: ans('바이오시스템의과학부') } },
+    { responseId: `E2Eb${RUN}`, lastSubmittedTime: '2026-12-24T01:01:00Z', answers: { qn: ans('가상폼오류'), qp: ans('없음'), qd: ans('바이오시스템의과학부') } },
+  ];
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (u.pathname === '/token') return send(200, { access_token: 'local-fake-token', expires_in: 3600 });
+    if (req.headers.authorization !== 'Bearer local-fake-token') return send(401, {});
+    if (u.pathname === `/v1/forms/${FORM}`) return send(200, { info: { title: '가상 E2E 신청 폼' }, items: [
+      { title: '이름을 적어 주세요', questionItem: { question: { questionId: 'qn', textQuestion: {} } } },
+      { title: '휴대전화 번호', questionItem: { question: { questionId: 'qp', textQuestion: {} } } },
+      { title: '소속 학부', questionItem: { question: { questionId: 'qd', choiceQuestion: {} } } }] });
+    if (u.pathname === `/v1/forms/${FORM}/responses`) return send(200, { responses });
+    return send(404, {});
+  });
+  await new Promise(r => server.listen(54399, '0.0.0.0', r));
+  try {
+    await admin.getByRole('button', { name: '신청 명단' }).click();
+    await admin.getByRole('button', { name: 'Google Forms 응답 가져오기' }).click();
+    const panel = admin.getByRole('region', { name: 'Google Forms 응답 가져오기' });
+    await expect(panel).toContainText('local-test@example.invalid');
+    await expect(panel.getByRole('button', { name: '응답 가져오기(미리보기)' })).toBeDisabled();
+    await panel.getByLabel('Google 폼 편집 주소 또는 ID').fill(`https://docs.google.com/forms/d/${FORM}/edit`);
+    await panel.getByRole('button', { name: '질문 불러오기' }).click();
+    await expect(panel).toContainText('질문 3개');
+    await expect(panel.getByLabel('이름 질문')).toHaveValue('qn');
+    await expect(panel.getByLabel('전화번호 질문')).toHaveValue('qp');
+    await expect(panel.getByLabel('학부 질문')).toHaveValue('qd');
+    await panel.getByRole('button', { name: '이 폼 연결 저장(owner)' }).click();
+    await expect(toast()).toContainText('폼 연결을 저장했습니다');
+    await expect(panel).toContainText('연결된 폼: 가상 E2E 신청 폼');
+    await panel.getByRole('button', { name: '응답 가져오기(미리보기)' }).click();
+    await expect(panel).toContainText('응답 2개를 읽었습니다');
+    await expect(panel).toContainText('오류 1행은 저장할 수 없습니다');
+    await expect(panel.locator('tr', { hasText: '가상폼오류' })).toContainText('전화번호');
+    await expect(panel).toContainText('선택 1행 저장 예정');
+    await panel.getByRole('button', { name: '선택한 행 저장' }).click();
+    await expect(toast()).toContainText('저장 완료: 신규 1');
+    await expect(admin.locator('tr', { hasText: '가상폼' }).first()).toContainText(`GF-E2Ea${RUN}`);
+    // 다시 가져오면 같은 응답은 "변경 없음"
+    await admin.getByRole('button', { name: 'Google Forms 응답 가져오기' }).click();
+    await panel.getByRole('button', { name: '응답 가져오기(미리보기)' }).click();
+    await expect(panel.locator('tr', { hasText: `GF-E2Ea${RUN}` })).toContainText('변경 없음');
+    await expect(panel.getByRole('button', { name: '선택한 행 저장' })).toBeDisabled();
+    await panel.getByRole('button', { name: '닫기' }).last().click();
+  } finally {
+    await new Promise(r => server.close(r));
+  }
 });
 
 test('학부별 조 편성: 학부 양식 → 학부별 반영(같은 조 번호) → 다른 학부 거부 → 최종 검수 → 전체 발표', async () => {

@@ -71,3 +71,39 @@ test('조 편성 양식(학부 열 포함)을 다시 읽으면 학부도 함께 
   const rows = CSV.groupRows(p, CSV.guessMapping(p.header, [...CSV.GROUP_HEADER, 'division']));
   assert.deepEqual(rows, [{ application_ref: 'D-1', group_code: '1', group_name: '1조', division: '바이오의공학부' }]);
 });
+
+test('Excel 양식 머리글을 그대로 인식(학과 비면 학부 이름, 신청 ID 비면 생성 ID)', () => {
+  const p = { header: CSV.PARTICIPANT_XLSX_HEADER, rows: [['', '바이오의공학부', '가상', '0007', '', '참가 확정']] };
+  const fields = ['application_ref', 'division', 'name', 'phone_last4', 'phone_full', 'department', 'application_status'];
+  const m = CSV.guessMapping(p.header, fields);
+  assert.deepEqual([m.application_ref, m.division, m.name, m.phone_last4, m.department, m.application_status], [0, 1, 2, 3, 4, 5]);
+  const { rows, issues } = CSV.participantRows(p, m, false, { genRefs: ['XL-00aa'] });
+  assert.deepEqual(rows[0], { application_ref: 'XL-00aa', name: '가상', phone_last4: '0007', department: '바이오의공학부', application_status: 'confirmed', division: '바이오의공학부' });
+  assert.deepEqual(issues[0], []);
+});
+
+test('구글 폼 응답 시트: 긴 질문 머리글, 상태 열 없음 → 기본 상태', () => {
+  const p = { header: ['타임스탬프', '이름을 입력해 주세요', '휴대전화 번호를 적어 주세요', '소속 학부를 골라 주세요'], rows: [['46380.5', '가상', '1012340007', '보건정책관리학부']] };
+  const fields = ['application_ref', 'division', 'name', 'phone_last4', 'phone_full', 'department', 'application_status'];
+  const m = CSV.guessMapping(p.header, fields);
+  assert.deepEqual([m.name, m.phone_full, m.division, m.application_status], [1, 2, 3, -1]);
+  const { rows, issues } = CSV.participantRows(p, m, true, { defaultStatus: 'pending', genRefs: ['XL-1'] });
+  assert.equal(rows[0].phone_last4, '0007'); // 숫자 칸(앞 0 빠짐)이라도 전체 번호의 끝 4자리는 정확
+  assert.equal(rows[0].application_status, 'pending');
+  assert.deepEqual(issues[0], []);
+});
+
+test('Excel 숫자 칸의 뒷자리(앞자리 0 사라짐)는 추측하지 않고 안내와 함께 오류', () => {
+  const p = { header: ['이름', '전화번호 뒷자리', '학부', '상태'], rows: [['가상', '7', '바이오의공학부', '접수']], numeric: new Set(['0,1']) };
+  const m = CSV.guessMapping(p.header, ['name', 'phone_last4', 'division', 'department', 'application_status']);
+  const { rows, issues } = CSV.participantRows(p, m, false, { genRefs: ['XL-1'] });
+  assert.equal(rows[0].phone_last4, '');
+  assert.match(issues[0].join(), /텍스트/);
+});
+
+test('상태 열을 지정했는데 빈 칸이면 기본 상태로 채우지 않음', () => {
+  const p = { header: ['신청 ID', '이름', '뒷자리', '학부', '상태'], rows: [['A-1', '가상', '0007', '바이오의공학부', '']] };
+  const m = CSV.guessMapping(p.header, ['application_ref', 'name', 'phone_last4', 'division', 'department', 'application_status']);
+  const { issues } = CSV.participantRows(p, m, false, { defaultStatus: 'pending' });
+  assert.match(issues[0].join(), /신청 상태/);
+});

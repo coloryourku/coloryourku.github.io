@@ -79,3 +79,5 @@ nav.subtabs button[aria-current=page]{background:var(--ink);color:#fff;border-co
 tr[aria-current=true] td{background:#fbf1f3}
 ul.checks{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:4px}
 ul.checks li{font-size:14px;white-space:normal;overflow-wrap:anywhere}
+tr.r-dup td,tr.r-guard td{background:#fff7e0}
+button.linkbtn{background:none;border:0;padding:0;color:var(--ink);font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}

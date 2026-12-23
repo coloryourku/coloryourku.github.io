@@ -3,6 +3,7 @@
 // 모든 권한 판단은 서버(saeteo-admin Edge Function)가 매 요청 수행, 렌더링은 textContent만 사용.
 // 저장 실패/응답 유실 시 자동 재시도하지 않고 목록을 다시 불러와 확인하게 한다.
 import * as CSV from './admin-csv.js';
+import * as XLSX from './admin-xlsx.js';
 
 const C = window.SAETEO_CONFIG || {};
 const AUTH = C.supabaseUrl + '/auth/v1';
@@ -449,7 +450,9 @@ async function questions(pre, statusFilter = 'pending', pageNo = 0) {
 const pstate = { q: '', field: 'name', status: '', division: '', page: 0 };
 async function participants() {
   await divisions();
-  const r = await api('participants.list', { q: pstate.q, field: pstate.field, status: pstate.status, division: pstate.division, page: pstate.page, page_size: 50 });
+  const [r, stats] = await Promise.all([
+    api('participants.list', { q: pstate.q, field: pstate.field, status: pstate.status, division: pstate.division, page: pstate.page, page_size: 50 }),
+    api('participants.stats')]);
   const reload = () => show('participants');
   const editor = el('div'), importer = el('div');
   const q = el('input', { type: 'search', value: pstate.q, maxlength: '80' });
@@ -510,8 +513,11 @@ async function participants() {
   const pages = Math.max(1, Math.ceil((r.total || 0) / 50));
   view.replaceChildren(el('section', { class: 'card' },
     el('h2', { text: '신청 명단' }),
+    statsTable(stats, (division, status) => { Object.assign(pstate, { division, status, page: 0 }); reload(); }),
     el('div', { class: 'row' }, field('검색 항목', f), field('검색어', q), field('상태', st), field('학부', dv), el('div', { class: 'shrink' }, search)),
-    el('div', { class: 'btns' }, btn('참가자 추가', () => open(null)), btn('CSV 일괄 가져오기', () => openImport(importer, reload), 'btn sub'),
+    el('div', { class: 'btns' }, btn('참가자 추가', () => open(null)), btn('Excel·CSV 가져오기', () => openImport(importer, reload), 'btn sub'),
+      btn('Google Forms 응답 가져오기', ev => pending(ev.target, () => openForms(importer, reload)), 'btn sub'),
+      btn('Excel 양식 다운로드', () => downloadParticipantTemplate(), 'btn sub'),
       btn('빈 CSV 양식', () => CSV.download('신청명단_양식.csv', CSV.toCSV(CSV.PARTICIPANT_HEADER, [])), 'btn sub'),
       me.role === 'owner' ? btn('명단 내보내기(owner)', ev => exportParticipants(ev.target), 'btn sub') : null),
     table(['신청 ID', '이름', '뒷자리', '학부', '학과', '상태', '조', ''], rows),
@@ -520,6 +526,21 @@ async function participants() {
       el('span', { text: `${pstate.page + 1} / ${pages} (총 ${r.total ?? 0}명)` }),
       pstate.page + 1 < pages ? btn('다음', () => { pstate.page++; reload(); }, 'btn sub') : null)),
   editor, importer);
+}
+
+/** 학부 × 상태 인원표. 숫자를 누르면 그 조건으로 목록을 거른다. */
+function statsTable(s, go) {
+  const cell = (n, division, status) => el('td', null, n ? el('button', { type: 'button', class: 'linkbtn', text: String(n),
+    'aria-label': `${division === 'NONE' ? '학부 미지정' : division ? divName(division) : '전체'} ${status ? STATUS_KO[status] : '전체'} ${n}명 보기`,
+    onclick: () => go(division, status) }) : '0');
+  const rows = [...s.divisions.map(d => ({ code: d.code, name: d.name, ...d })), { code: 'NONE', name: '학부 미지정', ...s.no_division }];
+  const sum = k => rows.reduce((a, r) => a + Number(r[k]), 0);
+  return table(['학부', '접수', '참가 확정', '취소', '합계'], [
+    ...rows.map(r => el('tr', null, el('td', { text: r.name }), cell(Number(r.pending), r.code, 'pending'),
+      cell(Number(r.confirmed), r.code, 'confirmed'), cell(Number(r.cancelled), r.code, 'cancelled'),
+      cell(Number(r.pending) + Number(r.confirmed) + Number(r.cancelled), r.code, ''))),
+    el('tr', null, el('th', { text: '전체' }), cell(sum('pending'), '', 'pending'), cell(sum('confirmed'), '', 'confirmed'),
+      cell(sum('cancelled'), '', 'cancelled'), cell(Number(s.total), '', ''))]);
 }
 
 async function exportParticipants(button) {
@@ -536,14 +557,24 @@ async function exportParticipants(button) {
   });
 }
 
-async function readFile(input) {
+/** CSV 또는 Excel(.xlsx)을 브라우저에서만 읽는다. 결과: { header, rows, numeric?, sheet? } */
+async function readFile(input, { excel = false } = {}) {
   const file = input.files && input.files[0];
-  if (!file) throw new Error('CSV 파일을 선택해 주세요.');
-  if (/\.(xlsx|xls|ods)$/i.test(file.name)) throw new Error('엑셀 파일은 "CSV UTF-8(쉼표로 분리)"로 저장한 뒤 올려 주세요.');
-  if (file.size > CSV.MAX_BYTES) throw new Error('파일이 너무 큽니다(최대 2MB).');
-  const text = await file.text();
-  input.value = '';   // 원본 파일 참조 해제
-  return CSV.parseCSV(text);
+  if (!file) throw new Error(excel ? 'Excel(.xlsx) 또는 CSV 파일을 선택해 주세요.' : 'CSV 파일을 선택해 주세요.');
+  try {
+    if (/\.xlsx$/i.test(file.name)) {
+      if (!excel) throw new Error('이 화면은 CSV만 받습니다. 엑셀은 "CSV UTF-8"로 저장해 올려 주세요.');
+      if (file.size > XLSX.MAX_FILE_BYTES) throw new Error('파일이 너무 큽니다(최대 5MB).');
+      return await XLSX.readXlsx(await file.arrayBuffer());
+    }
+    if (/\.(xls|ods|numbers)$/i.test(file.name)) {
+      throw new Error(excel ? '예전 .xls·.ods 형식은 읽지 않습니다. Excel에서 ".xlsx" 또는 "CSV UTF-8"로 저장해 주세요.' : '엑셀 파일은 "CSV UTF-8(쉼표로 분리)"로 저장한 뒤 올려 주세요.');
+    }
+    if (file.size > CSV.MAX_BYTES) throw new Error('파일이 너무 큽니다(최대 2MB).');
+    return CSV.parseCSV(await file.text());
+  } finally {
+    input.value = '';   // 원본 파일 참조 해제
+  }
 }
 function mappingUI(header, fields, labels, initial) {
   const selects = {};
@@ -555,56 +586,204 @@ function mappingUI(header, fields, labels, initial) {
   return { ui, get: () => Object.fromEntries(fields.map(fl => [fl, Number(selects[fl].value)])) };
 }
 
+const IMPORT_MAX = 1000;
+const RESULT_KO = { new: '신규', changed: '수정', unchanged: '변경 없음', error: '오류' };
+const FIELD_KO = { name: '이름', phone_last4: '뒷자리', department: '학과', application_status: '상태', division_code: '학부' };
+const showVal = (k, v) => k === 'application_status' ? (STATUS_KO[v] || v) : k === 'division_code' ? (v ? divName(v) : '미지정') : v;
+
+/**
+ * 가져오기 검토 표(Excel·CSV·Google Forms 공통).
+ * items: [{ row, issues, preview, line }] — row는 보낼 값, preview는 서버 미리보기 결과.
+ * - 오류 행은 선택할 수 없다. 파일은 오류가 하나라도 있으면 저장 불가(strict), 폼은 오류 응답만 빼고 저장 가능.
+ * - 신규·수정은 기본 선택, 같은 이름+뒷자리(중복 가능)는 기본 제외.
+ * - 이미 참가 확정인 사람의 상태·학부를 바꾸는 행은 기본 제외, "확정자 변경 승인"을 체크해야 포함(confirm_change).
+ */
+function importReview(items, { strict, lineLabel, onCommit }) {
+  const kind = it => it.issues.length || it.preview.result === 'error' ? 'error' : it.preview.result;
+  const errorsOf = it => [...it.issues, ...(it.preview.errors || [])];
+  const count = k => items.filter(it => kind(it) === k).length;
+  const dups = items.filter(it => kind(it) !== 'error' && it.preview.duplicate).length;
+  const guards = items.filter(it => kind(it) !== 'error' && it.preview.needs_confirm).length;
+  const boxes = [];
+  const summary = el('p', { class: 'note' });
+  const commit = btn('선택한 행 저장', () => pending(commit, async () => {
+    const chosen = boxes.filter(b => b.input.checked).map(b => b.it);
+    if (!chosen.length) { toast('저장할 행을 선택해 주세요.', true); return; }
+    if (chosen.length > IMPORT_MAX) { toast(`한 번에 최대 ${IMPORT_MAX}행까지 저장할 수 있습니다.`, true); return; }
+    const nNew = chosen.filter(it => kind(it) === 'new').length, nCh = chosen.length - nNew;
+    const nGuard = chosen.filter(it => it.preview.needs_confirm).length;
+    if (!confirm(`신규 ${nNew}명, 수정 ${nCh}명을 한 번에 저장합니다.${nGuard ? `\n그중 ${nGuard}명은 이미 참가 확정인 사람의 상태 또는 학부를 바꿉니다(조 배정 해제).` : ''}\n하나라도 실패하면 아무것도 저장되지 않습니다. 계속할까요?`)) return;
+    await onCommit(chosen.map(it => ({ ...it.row, expected_row_version: it.preview.expected_row_version ?? null,
+      ...(it.preview.needs_confirm ? { confirm_change: true } : {}) })));
+  }));
+  const refresh = () => {
+    const n = boxes.filter(b => b.input.checked).length;
+    summary.textContent = `선택 ${n}행 저장 예정`;
+    commit.disabled = !n || (strict && count('error') > 0);
+  };
+  const trs = items.map(it => {
+    const k = kind(it);
+    const p = it.preview;
+    let pick = null;
+    if (k === 'new' || k === 'changed') {
+      const input = el('input', { type: 'checkbox', 'aria-label': `${it.row.application_ref} 저장 선택` });
+      input.checked = !p.duplicate && !p.needs_confirm;
+      input.addEventListener('change', refresh);
+      boxes.push({ input, it });
+      pick = el('label', { class: 'inline' }, input, p.needs_confirm ? '확정자 변경 승인' : p.duplicate ? '그래도 추가' : '저장');
+    }
+    const notes = [errorsOf(it).join(', '),
+      k === 'changed' && p.current ? '변경: ' + p.changed_fields.map(f => `${FIELD_KO[f] || f} ${showVal(f, p.current[f])} → ${showVal(f, f === 'division_code' ? p.division_code : it.row[f])}`).join(', ') : '',
+      p.needs_confirm ? '이미 참가 확정인 사람의 상태 또는 학부가 바뀝니다. 자동으로 반영하지 않으며, 승인하면 조 배정이 해제됩니다.' : '',
+      p.duplicate ? (p.duplicate_in_db ? '같은 이름+뒷자리가 이미 명단에 있습니다(중복 신청 또는 동명이인). 기본 제외' : '같은 이름+뒷자리가 파일 안에 또 있습니다. 기본 제외') : ''].filter(Boolean).join('\n');
+    return el('tr', { class: 'r-' + (k === 'error' ? 'error' : p.needs_confirm ? 'guard' : p.duplicate ? 'dup' : k) },
+      el('td', { text: String(it.line) }), el('td', { class: 'mono', text: it.row.application_ref }), el('td', { text: it.row.name }),
+      el('td', { class: 'mono', text: it.row.phone_last4 }), el('td', { text: p.division_code ? divName(p.division_code) : (k === 'error' ? '' : '미지정') }),
+      el('td', { text: it.row.department }), el('td', { text: STATUS_KO[it.row.application_status] || '' }),
+      el('td', null, el('span', { class: 'tag ' + (k === 'error' ? 'off' : p.needs_confirm || p.duplicate ? 'warn' : k === 'new' ? 'on' : ''), text: RESULT_KO[k] + (p.duplicate && k !== 'error' ? '·중복' : '') })),
+      el('td', null, pick), el('td', { class: 'pre', text: notes }));
+  });
+  refresh();
+  const bad = count('error');
+  return el('div', null,
+    el('div', { class: 'stats' },
+      el('div', { class: 'stat' }, el('b', { text: String(count('new')) }), el('span', { text: '신규' })),
+      el('div', { class: 'stat' }, el('b', { text: String(count('changed')) }), el('span', { text: '수정' })),
+      el('div', { class: 'stat' }, el('b', { text: String(count('unchanged')) }), el('span', { text: '변경 없음' })),
+      el('div', { class: 'stat' }, el('b', { text: String(dups) }), el('span', { text: '중복 의심' })),
+      el('div', { class: 'stat' }, el('b', { text: String(bad) }), el('span', { text: '오류' }))),
+    bad ? el('p', { class: 'err', text: strict ? `오류 ${bad}행: 파일을 고친 뒤 다시 올려 주세요. 오류가 있으면 저장할 수 없습니다.` : `오류 ${bad}행은 저장할 수 없습니다(폼 응답을 고치거나 개별 추가로 처리).` } ) : el('p', { class: 'ok', text: '오류 없음' }),
+    guards ? el('p', { class: 'warn', text: `참가 확정자의 상태·학부 변경 ${guards}행은 자동으로 반영하지 않습니다. 맞는 경우에만 "확정자 변경 승인"을 체크하세요.` }) : null,
+    table([lineLabel, '신청 ID', '이름', '뒷자리', '학부', '학과', '상태', '결과', '선택', '비고'], trs),
+    summary, commit);
+}
+
 function openImport(box, reload) {
-  const file = el('input', { type: 'file', accept: '.csv,text/csv' });
+  const file = el('input', { type: 'file', accept: '.xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const out = el('div');
   const load = btn('파일 읽기', () => pending(load, async () => {
     let parsed;
-    try { parsed = await readFile(file); } catch (e) { toast(e.message, true); return; }
-    if (parsed.rows.length > 200) { toast(`한 번에 최대 200행까지 가져올 수 있습니다(현재 ${parsed.rows.length}행). 파일을 나눠 주세요.`, true); return; }
-    const fields = ['application_ref', 'name', 'phone_last4', 'phone_full', 'division', 'department', 'application_status'];
-    const labels = { application_ref: '신청 ID 열', name: '이름 열', phone_last4: '뒷자리 4개 열', phone_full: '전체 전화번호 열(있으면 뒷자리만 추출)', division: '학부 열(없으면 학과 글자로 판단)', department: '학과 열', application_status: '신청 상태 열' };
+    try { parsed = await readFile(file, { excel: true }); } catch (e) { toast(e.message, true); return; }
+    if (parsed.rows.length > IMPORT_MAX) { toast(`한 번에 최대 ${IMPORT_MAX}행까지 가져올 수 있습니다(현재 ${parsed.rows.length}행). 파일을 나눠 주세요.`, true); return; }
+    if (!parsed.rows.length) { toast('머리글 아래에 데이터 행이 없습니다.', true); return; }
+    const fields = ['application_ref', 'division', 'name', 'phone_last4', 'phone_full', 'department', 'application_status'];
+    const labels = { application_ref: '신청 ID 열(없으면 자동 생성)', name: '이름 열', phone_last4: '전화번호 뒷자리 4개 열', phone_full: '전체 전화번호 열(뒷자리만 추출)', division: '학부 열', department: '학과 열(없으면 학부 이름)', application_status: '신청 상태 열' };
     const map = mappingUI(parsed.header, fields, labels, CSV.guessMapping(parsed.header, fields));
-    const previewBtn = btn('미리보기(검증)', () => pending(previewBtn, () => preview(parsed, map.get())));
-    out.replaceChildren(el('h3', { text: `열 매핑 (${parsed.rows.length}행)` }), map.ui,
-      el('p', { class: 'note', text: '전체 전화번호 열을 지정하면 브라우저에서 끝 4자리만 추출해 보내며 원본 번호는 서버로 보내지 않습니다.' }), previewBtn, el('div', { class: 'pv' }));
+    const def = el('select', null, el('option', { value: 'pending', text: '접수' }), el('option', { value: '', text: '(지정 안 함: 상태 열 필수)' }));
+    const genRefs = parsed.rows.map(() => CSV.newRef(parsed.sheet ? 'XL' : 'CS'));
+    const previewBtn = btn('미리보기(검증)', () => pending(previewBtn, () => preview(parsed, map.get(), def.value, genRefs)));
+    out.replaceChildren(
+      el('h3', { text: `열 매핑 (${parsed.sheet ? `시트 "${parsed.sheet}", ` : ''}${parsed.rows.length}행)` }), map.ui,
+      el('div', { class: 'row' }, field('상태 열이 없을 때 기본 상태', def)),
+      el('p', { class: 'note', text: '전체 전화번호 열을 지정하면 브라우저에서 끝 4자리만 추출해 보내며 원본 번호는 서버로 보내지 않습니다.\n신청 ID 열이 없으면 이번에 읽은 행마다 새 ID를 만듭니다. 같은 파일을 다시 올리면 새 ID가 생기므로, 이미 있는 같은 이름+뒷자리는 "중복"으로 표시되고 기본 제외됩니다.' }),
+      previewBtn, el('div', { class: 'pv' }));
   }));
-  async function preview(parsed, mapping) {
+  async function preview(parsed, mapping, defaultStatus, genRefs) {
     await divisions();
     const pv = out.querySelector('.pv');
     const useFull = mapping.phone_full >= 0 && mapping.phone_last4 < 0;
-    const { rows, issues } = CSV.participantRows(parsed, mapping, useFull);
+    if (mapping.name < 0 || (mapping.phone_last4 < 0 && mapping.phone_full < 0)) { toast('이름 열과 전화번호(뒷자리 또는 전체) 열을 지정해 주세요.', true); return; }
+    // 신청 ID 칸이 비어 있으면(열이 없거나 빈 칸) 파일을 읽을 때 만든 새 ID를 쓴다.
+    const { rows, issues } = CSV.participantRows(parsed, mapping, useFull, { defaultStatus, genRefs });
     let server;
     try { server = (await api('participants.importPreview', { rows })).rows; } catch (e) { showError(e); return; }
-    const all = server.map((s, i) => ({ ...s, errors: [...issues[i], ...(s.errors || [])] }));
-    const bad = all.filter(s => s.errors.length || s.result === 'error').length;
-    const count = k => all.filter(s => s.result === k && !s.errors.length).length;
-    const trs = all.map((s, i) => el('tr', { class: 'r-' + (s.errors.length ? 'error' : s.result) },
-      el('td', { text: String(i + 2) }), el('td', { class: 'mono', text: rows[i].application_ref }), el('td', { text: rows[i].name }),
-      el('td', { class: 'mono', text: rows[i].phone_last4 }), el('td', { text: s.division_code ? divName(s.division_code) : (s.errors.length ? '' : '미지정') }),
-      el('td', { text: rows[i].department }), el('td', { text: STATUS_KO[rows[i].application_status] || '' }),
-      el('td', { text: s.errors.length ? '오류' : { new: '신규', changed: '변경', unchanged: '변경 없음' }[s.result] }),
-      el('td', { class: 'pre', text: [s.errors.join(', '),
-        s.result === 'changed' && s.current ? '기존: ' + s.changed_fields.map(k => `${k}=${k === 'application_status' ? STATUS_KO[s.current[k]] : k === 'division_code' ? divName(s.current[k]) : s.current[k]}`).join(', ') : '',
-        s.warning || ''].filter(Boolean).join('\n') })));
-    const commit = btn(`저장 (신규 ${count('new')} · 변경 ${count('changed')})`, () => pending(commit, async () => {
-      if (!confirm(`신규 ${count('new')}명, 변경 ${count('changed')}명을 한 번에 저장합니다. 하나라도 실패하면 전체가 저장되지 않습니다. 상태·ID 변경이나 신규 추가가 있으면 조 편성 발표가 자동으로 닫힙니다. 계속할까요?`)) return;
+    const items = rows.map((row, i) => ({ row, issues: issues[i], preview: server[i], line: parsed.rowNumbers ? parsed.rowNumbers[i] : i + 2 }));
+    pv.replaceChildren(importReview(items, { strict: true, lineLabel: parsed.rowNumbers ? 'Excel 행' : 'CSV 행', onCommit: async sel => {
       try {
-        const res = await api('participants.importCommit', { rows: rows.map((r, i) => ({ ...r, expected_row_version: all[i].expected_row_version ?? null })) });
-        toast(`저장 완료: 신규 ${res.created}, 변경 ${res.updated}, 변경 없음 ${res.unchanged}`); reload();
+        const res = await api('participants.importCommit', { rows: sel });
+        toast(`저장 완료: 신규 ${res.created}, 수정 ${res.updated}, 변경 없음 ${res.unchanged}`); reload();
       } catch (e) {
         if (e.status === 409) toast('미리보기 이후 다른 변경이 있었습니다. 다시 미리보기 해 주세요.', true); else showError(e);
       }
-    }));
-    commit.disabled = bad > 0 || count('new') + count('changed') === 0;
-    pv.replaceChildren(
-      el('p', { class: bad ? 'err' : 'ok', text: bad ? `오류 ${bad}행: CSV를 고친 뒤 다시 올려 주세요. 오류가 있으면 저장할 수 없습니다.` : '오류 없음' }),
-      table(['CSV 행', '신청 ID', '이름', '뒷자리', '학부', '학과', '상태', '결과', '비고'], trs), commit);
+    } }));
   }
-  box.replaceChildren(el('section', { class: 'card' },
-    el('h2', { text: '신청 명단 CSV 가져오기' }),
-    el('p', { class: 'note', text: '구글 폼/엑셀 명단을 "CSV UTF-8"로 저장해 올립니다. 필수 열: application_ref(신청 ID), name, phone_last4(문자열 4자리), department(학과), application_status(pending/confirmed/cancelled 또는 접수/참가 확정/취소).\n학부 열(division): 바이오의공학부·보건정책관리학부·바이오시스템의과학부·보건환경융합과학부. 없으면 학과 글자가 학부 이름일 때 그 학부로 봅니다. 참가 확정자는 학부가 꼭 필요합니다.\n같은 이름+뒷자리라도 자동 병합하지 않습니다. 같은 신청 ID는 변경 내용을 확인한 뒤 수정됩니다.\n파일 원본은 브라우저에서만 읽고 저장소·로그에 남기지 않습니다.' }),
-    field('CSV 파일', file), load, out, btn('닫기', () => box.replaceChildren(), 'btn sub')));
+  box.replaceChildren(el('section', { class: 'card', 'aria-label': '신청 명단 가져오기' },
+    el('h2', { text: '신청 명단 가져오기 (Excel·CSV)' }),
+    el('p', { class: 'note', text: 'Excel(.xlsx) 또는 CSV UTF-8 파일을 올립니다. Google 스프레드시트의 응답은 "파일 → 다운로드 → Microsoft Excel(.xlsx)"로 받은 파일을 그대로 올릴 수 있습니다(시트를 공개로 바꾸지 마세요).\n필수: 이름, 전화번호(뒷자리 4개 또는 전체 번호), 학부(참가 확정자). 상태는 접수/참가 확정/취소.\n미리보기에서 신규·수정·중복·오류를 확인하고, 선택한 행만 한 번에 저장합니다. 오류가 있으면 아무것도 저장되지 않습니다.\n이미 참가 확정인 사람의 상태·학부는 파일로 자동으로 바뀌지 않습니다(행별 승인 필요).\n파일은 브라우저에서만 읽고 저장소·로그에 남기지 않습니다. 다 쓴 개인정보 파일은 삭제하세요.' }),
+    field('Excel 또는 CSV 파일', file), load, out, btn('닫기', () => box.replaceChildren(), 'btn sub')));
+}
+
+function downloadParticipantTemplate() {
+  const blob = XLSX.writeXlsx({
+    sheetName: '신청명단', header: CSV.PARTICIPANT_XLSX_HEADER, blankRows: 1000,
+    columns: [{ width: 22 }, { width: 22, list: DIVS.map(d => d.name) }, { width: 14 }, { width: 16 }, { width: 22 }, { width: 14, list: ['접수', '참가 확정', '취소'] }],
+  });
+  const a = document.createElement('a'), url = URL.createObjectURL(blob);
+  a.href = url; a.download = '신청명단_양식.xlsx'; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/* ───────── Google Forms 응답 가져오기 ─────────
+   owner: 폼 연결(폼 ID) + 질문 매핑(이름·전화번호·학부·학과). 운영진: 응답 가져오기 → 미리보기 → 선택 행 저장.
+   응답 ID(responseId)로 신청 ID(GF-…)를 만들어 같은 응답은 다시 등록되지 않고, 응답을 수정하면 "수정"으로 보인다.
+   폼 응답은 신청 상태를 바꾸지 않는다(새 응답은 접수, 기존 사람은 현재 상태 유지). */
+async function openForms(box, reload) {
+  let st;
+  try { st = await api('forms.status'); } catch (e) { showError(e); return; }
+  const cfg = st.config;
+  const owner = me.role === 'owner';
+  const out = el('div');
+  const parts = [el('h2', { text: 'Google Forms 응답 가져오기' })];
+  if (!st.configured) {
+    parts.push(el('p', { class: 'warn', text: '서버에 Google 서비스 계정 키가 아직 설정되지 않았습니다. README의 "Google Forms 연동 설정" 순서대로 owner가 설정해야 합니다. 그 전에는 Google 스프레드시트에서 Excel로 다운로드해 "Excel·CSV 가져오기"를 쓰세요.' }));
+  } else {
+    parts.push(el('p', { class: 'note', text: `연결 계정(폼 공유 대상): ${st.service_account_email}\n폼 편집 화면 → 공유(공동작업자 추가)에서 이 주소를 편집자로 추가해야 응답을 읽을 수 있습니다. 폼·시트를 전체 공개하지 마세요.` }));
+  }
+  parts.push(el('p', { class: 'note', text: cfg.form_id
+    ? `연결된 폼: ${cfg.form_title || '(제목 없음)'} · 전화번호 ${cfg.phone_mode === 'last4' ? '뒷자리 4개' : '전체 번호(뒷자리만 저장)'} · 마지막 가져오기 ${fmt(cfg.last_synced_at)}`
+    : '연결된 폼이 없습니다.' }));
+  if (owner && st.configured) {
+    const formId = el('input', { value: cfg.form_id || '', placeholder: 'https://docs.google.com/forms/d/…/edit 또는 폼 ID', maxlength: '400' });
+    const qbox = el('div');
+    const loadQ = btn('질문 불러오기', () => pending(loadQ, async () => {
+      let q;
+      try { q = await api('forms.questions', { form_id: formId.value }); } catch (e) { showError(e); return; }
+      const opts = sel => { const s = el('select', null, el('option', { value: '', text: '(없음)' }), q.questions.map(x => el('option', { value: x.questionId, text: x.title || x.questionId }))); s.value = sel || ''; return s; };
+      const guess = w => (q.questions.find(x => w.some(k => x.title.includes(k))) || {}).questionId;
+      const m = cfg.mapping || {};
+      const sName = opts(m.name || guess(['이름', '성명'])), sPhone = opts(m.phone || guess(['전화', '연락처', '휴대폰'])),
+        sDiv = opts(m.division || guess(['학부'])), sDept = opts(m.department || guess(['학과', '전공']));
+      const mode = el('select', null, el('option', { value: 'full', text: '전체 전화번호(뒷자리만 저장)' }), el('option', { value: 'last4', text: '뒷자리 4개' }));
+      mode.value = cfg.phone_mode || 'full';
+      const save = btn('이 폼 연결 저장(owner)', () => pending(save, async () => {
+        if (!sName.value || !sPhone.value || !sDiv.value) { toast('이름·전화번호·학부 질문을 지정해 주세요.', true); return; }
+        try {
+          await api('forms.saveConfig', { form_id: formId.value, form_title: q.title, phone_mode: mode.value, expected_row_version: cfg.row_version,
+            mapping: { name: sName.value, phone: sPhone.value, division: sDiv.value, department: sDept.value || null } });
+          toast('폼 연결을 저장했습니다.'); openForms(box, reload);
+        } catch (e) { showError(e, () => openForms(box, reload)); }
+      }));
+      qbox.replaceChildren(el('p', { class: 'note', text: `폼 "${q.title}" 질문 ${q.questions.length}개. 이름·전화번호·학부만 가져옵니다(이메일 등 다른 답은 읽어도 저장하지 않음).` }),
+        el('div', { class: 'row' }, field('이름 질문', sName), field('전화번호 질문', sPhone), field('전화번호 형식', mode)),
+        el('div', { class: 'row' }, field('학부 질문', sDiv), field('학과 질문(선택)', sDept)), save);
+    }));
+    parts.push(el('details', { open: cfg.form_id ? null : '' }, el('summary', { text: '폼 연결·질문 매핑(owner)' }),
+      el('div', { class: 'row' }, field('Google 폼 편집 주소 또는 ID', formId), el('div', { class: 'shrink' }, loadQ)), qbox,
+      cfg.form_id ? btn('연결 해제', ev => {
+        if (confirm('폼 연결을 해제할까요? 이미 가져온 명단은 그대로 남습니다.')) pending(ev.target, () => api('forms.saveConfig', { form_id: null, mapping: {}, expected_row_version: cfg.row_version })
+          .then(() => { toast('연결을 해제했습니다.'); openForms(box, reload); }, e => showError(e)));
+      }, 'btn danger') : null));
+  }
+  const sync = btn('응답 가져오기(미리보기)', () => pending(sync, async () => {
+    let r;
+    try { r = await api('forms.syncPreview'); } catch (e) { showError(e); return; }
+    await divisions();
+    if (!r.items.length) { out.replaceChildren(el('p', { class: 'note', text: '아직 응답이 없습니다.' })); return; }
+    const items = r.items.map((x, i) => ({ row: { application_ref: x.application_ref, name: x.name, phone_last4: x.phone_last4, department: x.department, division: x.division, application_status: x.application_status },
+      issues: x.issues, preview: x.preview, line: i + 1 }));
+    out.replaceChildren(el('p', { class: 'note', text: `폼 "${r.form_title}" 응답 ${r.total}개를 읽었습니다. 아직 저장되지 않았습니다.` }),
+      importReview(items, { strict: false, lineLabel: '응답', onCommit: async sel => {
+        try {
+          const res = await api('forms.syncCommit', { snapshot: r.snapshot, rows: sel.map(x => ({ application_ref: x.application_ref, expected_row_version: x.expected_row_version, confirm_change: x.confirm_change === true })) });
+          toast(`저장 완료: 신규 ${res.created}, 수정 ${res.updated}, 변경 없음 ${res.unchanged}`); reload();
+        } catch (e) {
+          if (e.status === 409) toast('미리보기 이후 폼 응답이나 명단이 바뀌었습니다. 다시 가져오기 해 주세요.', true); else showError(e);
+        }
+      } }));
+  }));
+  sync.disabled = !st.configured || !cfg.form_id;
+  parts.push(el('div', { class: 'btns' }, sync), out, btn('닫기', () => box.replaceChildren(), 'btn sub'));
+  box.replaceChildren(el('section', { class: 'card', 'aria-label': 'Google Forms 응답 가져오기' }, ...parts));
 }
 
 /* ───────── 조 편성: 학부별 CSV 반영 → 전체 검수 → owner 일괄 발표 ─────────

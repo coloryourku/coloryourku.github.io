@@ -210,11 +210,12 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       assertEquals(ok.status, 200);
       assertEquals(ok.json.result, { created: 4, updated: 0, unchanged: 0 });
       assertEquals((await adminCall(editor.aal2!, "participants.importPreview", { rows: [rows[0]] })).json.result, {
-        rows: [{ row: 1, application_ref: rows[0].application_ref, division_code: "BME", result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed", division_code: "BME" }, expected_row_version: 0, warning: null }],
+        rows: [{ row: 1, application_ref: rows[0].application_ref, division_code: "BME", result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed", division_code: "BME" }, expected_row_version: 0, warning: null,
+          duplicate: false, duplicate_in_file: false, duplicate_in_db: false, needs_confirm: false }],
       });
       const list = await adminCall(editor.aal2!, "participants.list", { q: "가상동명", field: "name" });
       assertEquals((list.json.result as { total: number }).total, 2);
-      const tooMany = await adminCall(editor.aal2!, "participants.importPreview", { rows: Array.from({ length: 201 }, () => rows[0]) });
+      const tooMany = await adminCall(editor.aal2!, "participants.importPreview", { rows: Array.from({ length: 1001 }, () => rows[0]) });
       assertEquals(tooMany.status, 400);
       // 학부 없는 참가 확정자·없는 학부는 오류
       const noDiv = await adminCall(editor.aal2!, "participants.importPreview", { rows: [
@@ -383,6 +384,131 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       s = await summary();
       assertEquals([d(s, "BME").applied_at === null, d(s, "HPM").applied_at !== null, s.settings.group_lookup_enabled], [true, true, false]);
       assertEquals(d(s, "HPM").assigned, 2, "HPM assignments kept");
+    });
+
+    await t.step("명단 보호·집계·Google Forms 연결/동기화(가짜 Google 서버)", async () => {
+      // 확정자 상태를 파일로 바꾸려면 행별 확인 필요(없으면 전체 거부)
+      const cur = (await svc.from("saeteo_participants").select("row_version,application_status").eq("application_ref", rows[0].application_ref).single()).data!;
+      const pv = await adminCall(editor.aal2!, "participants.importPreview", { rows: [{ ...rows[0], application_status: "pending" }] });
+      assertEquals((pv.json.result as { rows: { needs_confirm: boolean }[] }).rows[0].needs_confirm, cur.application_status === "confirmed");
+      if (cur.application_status === "confirmed") {
+        const noConfirm = await adminCall(editor.aal2!, "participants.importCommit", { rows: [{ ...rows[0], application_status: "pending", expected_row_version: cur.row_version }] });
+        assertEquals(noConfirm.status, 400);
+        assertEquals((await svc.from("saeteo_participants").select("application_status").eq("application_ref", rows[0].application_ref).single()).data!.application_status, "confirmed");
+      }
+      const stats = await adminCall(editor.aal2!, "participants.stats");
+      assertEquals(stats.status, 200);
+      assertEquals((stats.json.result as { divisions: unknown[] }).divisions.length, 4);
+      assert(!JSON.stringify(stats.json).includes("가상"), "집계에 이름 없음");
+
+      // 가짜 Google: 토큰 + 폼 + 응답. 실제 Google로는 요청하지 않는다.
+      const FORM = `1FAIpQLSdLocalTestForm${RUN}`;
+      let responses = [
+        { responseId: `ACYDBNj${RUN}a`, lastSubmittedTime: "2026-12-24T01:00:00Z", answers: {
+          "q-name": { questionId: "q-name", textAnswers: { answers: [{ value: "가상폼일" }] } },
+          "q-phone": { questionId: "q-phone", textAnswers: { answers: [{ value: "010-1234-0042" }] } },
+          "q-div": { questionId: "q-div", textAnswers: { answers: [{ value: "보건환경융합과학부" }] } } } },
+        { responseId: `ACYDBNj${RUN}b`, lastSubmittedTime: "2026-12-24T01:05:00Z", answers: {
+          "q-name": { questionId: "q-name", textAnswers: { answers: [{ value: "가상폼이" }] } },
+          "q-phone": { questionId: "q-phone", textAnswers: { answers: [{ value: "12" }] } },
+          "q-div": { questionId: "q-div", textAnswers: { answers: [{ value: "바이오의공학부" }] } } } },
+      ];
+      const seen: string[] = [];
+      const ac = new AbortController();
+      const server = Deno.serve({ hostname: "0.0.0.0", port: 54399, signal: ac.signal, onListen() {} }, async (req) => {
+        const u = new URL(req.url);
+        seen.push(u.pathname);
+        if (u.pathname === "/token") {
+          const body = new URLSearchParams(await req.text());
+          const parts = (body.get("assertion") ?? "").split(".");
+          const claim = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+          if (parts.length !== 3 || !claim.scope.includes("forms.responses.readonly") || claim.scope.includes("auth/forms ") ||
+              claim.scope.includes("drive")) return new Response("bad", { status: 400 });
+          return Response.json({ access_token: "local-fake-token", expires_in: 3600 });
+        }
+        if (req.headers.get("authorization") !== "Bearer local-fake-token") return new Response("unauth", { status: 401 });
+        if (u.pathname === `/v1/forms/${FORM}`) {
+          return Response.json({ info: { title: "가상 신청 폼" }, items: [
+            { title: "이름", questionItem: { question: { questionId: "q-name", textQuestion: {} } } },
+            { title: "전화번호", questionItem: { question: { questionId: "q-phone", textQuestion: {} } } },
+            { title: "학부", questionItem: { question: { questionId: "q-div", choiceQuestion: {} } } },
+            { title: "안내", textItem: {} }] });
+        }
+        if (u.pathname === `/v1/forms/${FORM}/responses`) return Response.json({ responses });
+        return new Response("nf", { status: 404 });
+      });
+      try {
+        const st = await adminCall(editor.aal2!, "forms.status");
+        assertEquals(st.status, 200);
+        const sres = st.json.result as { configured: boolean; service_account_email: string; config: { row_version: number } };
+        assertEquals(sres.configured, true);
+        assertEquals(sres.service_account_email, "local-test@example.invalid");
+        assert(!JSON.stringify(st.json).includes("PRIVATE"), "키 내용 비노출");
+        // owner만 질문 조회·연결
+        assertEquals((await adminCall(editor.aal2!, "forms.questions", { form_id: FORM })).status, 403);
+        assertEquals((await adminCall(editor.aal2!, "forms.saveConfig", { form_id: FORM, mapping: {}, expected_row_version: 1 })).status, 403);
+        assertEquals((await adminCall(owner.aal2!, "forms.questions", { form_id: "https://docs.google.com/forms/d/e/1FAIpQLSxx/viewform" })).status, 400);
+        const qs = await adminCall(owner.aal2!, "forms.questions", { form_id: `https://docs.google.com/forms/d/${FORM}/edit` });
+        assertEquals(qs.status, 200);
+        assertEquals((qs.json.result as { questions: { questionId: string }[] }).questions.map((q) => q.questionId), ["q-name", "q-phone", "q-div"]);
+        assertEquals((await adminCall(editor.aal2!, "forms.syncPreview")).status, 400); // 아직 연결 전
+        const saved = await adminCall(owner.aal2!, "forms.saveConfig", { form_id: FORM, form_title: "가상 신청 폼",
+          mapping: { name: "q-name", phone: "q-phone", division: "q-div" }, phone_mode: "full", expected_row_version: sres.config.row_version });
+        assertEquals(saved.status, 200);
+        assertEquals((await adminCall(owner.aal2!, "forms.saveConfig", { form_id: FORM, mapping: { name: "q-name", phone: "q-phone", division: "q-div" },
+          expected_row_version: sres.config.row_version })).status, 409);
+
+        type Item = { application_ref: string; application_status: string; issues: string[]; preview: { result: string; expected_row_version: number | null; needs_confirm: boolean } };
+        let pv2 = await adminCall(editor.aal2!, "forms.syncPreview");
+        assertEquals(pv2.status, 200);
+        let r2 = pv2.json.result as { snapshot: string; items: Item[] };
+        assertEquals(r2.items.map((x) => [x.application_status, x.issues.length ? "error" : x.preview.result]), [["pending", "new"], ["pending", "error"]]);
+        // 오류 응답은 반영 불가, 정상 응답만 반영
+        assertEquals((await adminCall(editor.aal2!, "forms.syncCommit", { snapshot: r2.snapshot, rows: [{ application_ref: r2.items[1].application_ref }] })).status, 400);
+        assertEquals((await adminCall(editor.aal2!, "forms.syncCommit", { snapshot: "stale", rows: [{ application_ref: r2.items[0].application_ref }] })).status, 409);
+        const c1 = await adminCall(editor.aal2!, "forms.syncCommit", { snapshot: r2.snapshot, rows: [{ application_ref: r2.items[0].application_ref, expected_row_version: null }] });
+        assertEquals(c1.status, 200);
+        assertEquals(c1.json.result, { created: 1, updated: 0, unchanged: 0 });
+        const ref = r2.items[0].application_ref;
+        assertEquals(ref, `GF-ACYDBNj${RUN}a`);
+        const row = (await svc.from("saeteo_participants").select("phone_last4,division_code,application_status,department,row_version,id").eq("application_ref", ref).single()).data!;
+        assertEquals([row.phone_last4, row.division_code, row.application_status, row.department], ["0042", "HES", "pending", "보건환경융합과학부"]);
+        // 같은 응답을 다시 가져와도 중복 등록 없음(responseId 기준)
+        pv2 = await adminCall(editor.aal2!, "forms.syncPreview");
+        r2 = pv2.json.result as { snapshot: string; items: Item[] };
+        assertEquals(r2.items[0].preview.result, "unchanged");
+        // 운영진이 참가 확정 → 응답자가 폼을 수정(이름 변경) → 상태는 확정 유지, 변경 미리보기
+        const conf = await adminCall(editor.aal2!, "participants.save", { id: row.id, expected_row_version: row.row_version, data: {
+          application_ref: ref, name: "가상폼일", phone_last4: "0042", department: "보건환경융합과학부", division: "HES", application_status: "confirmed" } });
+        assertEquals(conf.status, 200);
+        responses = [{ ...responses[0], lastSubmittedTime: "2026-12-24T02:00:00Z", answers: { ...responses[0].answers,
+          "q-name": { questionId: "q-name", textAnswers: { answers: [{ value: "가상폼일수정" }] } } } }, responses[1]];
+        pv2 = await adminCall(editor.aal2!, "forms.syncPreview");
+        r2 = pv2.json.result as { snapshot: string; items: Item[] };
+        assertEquals(r2.items[0].application_status, "confirmed");
+        assertEquals(r2.items[0].preview.result, "changed");
+        assertEquals((r2.items[0].preview as unknown as { changed_fields: string[] }).changed_fields, ["name"]);
+        assertEquals(r2.items[0].preview.needs_confirm, false);
+        const c2 = await adminCall(editor.aal2!, "forms.syncCommit", { snapshot: r2.snapshot, rows: [{ application_ref: ref, expected_row_version: r2.items[0].preview.expected_row_version }] });
+        assertEquals(c2.json.result, { created: 0, updated: 1, unchanged: 0 });
+        const after = (await svc.from("saeteo_participants").select("name,application_status").eq("application_ref", ref).single()).data!;
+        assertEquals([after.name, after.application_status], ["가상폼일수정", "confirmed"]);
+        // 학부를 바꾼 응답 수정은 확정자라 행별 확인이 필요
+        responses = [{ ...responses[0], answers: { ...responses[0].answers, "q-div": { questionId: "q-div", textAnswers: { answers: [{ value: "바이오의공학부" }] } } } }];
+        pv2 = await adminCall(editor.aal2!, "forms.syncPreview");
+        r2 = pv2.json.result as { snapshot: string; items: Item[] };
+        assertEquals(r2.items[0].preview.needs_confirm, true);
+        assertEquals((await adminCall(editor.aal2!, "forms.syncCommit", { snapshot: r2.snapshot, rows: [{ application_ref: ref, expected_row_version: r2.items[0].preview.expected_row_version }] })).status, 400);
+        assertEquals((await svc.from("saeteo_participants").select("division_code").eq("application_ref", ref).single()).data!.division_code, "HES");
+        const audit = await svc.from("saeteo_admin_audit").select("action").in("action", ["forms.configSave", "forms.sync"]);
+        assert((audit.data ?? []).length >= 3);
+        assert(seen.some((p) => p.endsWith("/responses")), "가짜 Google 응답 API 사용"); // 토큰은 함수 인스턴스에 캐시될 수 있음
+        // 정리: 이 단계에서 만든 가상 행 삭제
+        await svc.from("saeteo_participants").delete().eq("application_ref", ref);
+      } finally {
+        ac.abort();
+        await server.finished;
+      }
     });
 
     await t.step("익명 문의: 접수 토글·접수번호 1회·답변 확인·마감 후 확인", async () => {

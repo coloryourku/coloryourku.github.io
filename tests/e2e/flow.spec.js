@@ -40,6 +40,8 @@ test('관리자 로그인 + OTP 등록(aal2)', async () => {
   await admin.getByRole('button', { name: '로그인' }).click();
   await expect(admin.getByRole('heading', { name: 'OTP 2단계 인증 등록' })).toBeVisible();
   await expect(admin.locator('img.qr')).toBeVisible();
+  // CSS 크기만으로 '보임'이 되지 않도록 실제로 그려진 이미지인지 확인
+  await expect.poll(() => admin.locator('img.qr').evaluate(i => i.complete && i.naturalWidth > 0)).toBe(true);
   const secret = await admin.locator('code').textContent();
   const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(secret.trim()), digits: 6, period: 30 });
   await admin.getByLabel('6자리 코드').fill(totp.generate());

@@ -180,6 +180,16 @@ async function afterPassword() {
   renderMfaVerify(enroll.id, enroll.totp);
 }
 
+
+/* Supabase Auth는 TOTP QR을 SVG 원문(<?xml …<svg …>) 또는 data URI로 돌려준다.
+   SVG는 innerHTML에 넣지 않고 <img>의 data URI로만 표시한다(이미지 안의 스크립트는 실행되지 않음). */
+function qrSrc(q) {
+  if (typeof q !== 'string') return '';
+  if (/^data:image\/svg\+xml[;,]/.test(q)) return q;
+  const s = q.trim();
+  if (s.startsWith('<') && /<svg[\s>]/i.test(s)) return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s);
+  return '';
+}
 function renderMfaVerify(factorId, enroll) {
   const code = el('input', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', pattern: '[0-9]{6}' });
   const err = el('p', { class: 'err', role: 'alert' });
@@ -198,8 +208,9 @@ function renderMfaVerify(factorId, enroll) {
     el('h1', { text: enroll ? 'OTP 2단계 인증 등록' : 'OTP 2단계 인증' }),
     enroll ? [
       el('p', { class: 'note', text: 'Google Authenticator, Microsoft Authenticator 등 OTP 앱으로 아래 QR을 스캔하세요.\nQR을 스캔할 수 없으면 아래 설정 키를 앱에 직접 입력합니다. 이 화면은 다른 사람에게 보여 주지 마세요.' }),
-      el('img', { class: 'qr', alt: 'OTP 등록 QR 코드', src: /^data:image\/svg\+xml/.test(enroll.qr_code) ? enroll.qr_code : '' }),
-      el('p', { class: 'note' }, '설정 키: ', el('code', { text: enroll.secret })),
+      el('img', { class: 'qr', alt: 'OTP 등록 QR 코드', src: qrSrc(enroll.qr_code) }),
+      el('p', { class: 'note' }, '설정 키: ', el('code', { text: enroll.secret }), ' ',
+        btn('설정 키 복사', () => navigator.clipboard.writeText(enroll.secret).then(() => toast('복사했습니다.'), () => {}), 'link')),
     ] : el('p', { class: 'note', text: 'OTP 앱에 표시된 6자리 코드를 입력하세요.' }),
     field('6자리 코드', code), submit, err,
     el('div', null, btn('처음으로', () => endSession(), 'link'))));

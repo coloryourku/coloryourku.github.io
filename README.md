@@ -70,8 +70,8 @@ python3 scripts/coloryourku_preflight.py --root .
 ## 배포 (사용자 승인 후, 순서 엄수)
 상세 단계는 `saeteo-admin-implementation.md` STEP 3·3A·4와 아래 "외부 서비스 설정"을 따릅니다.
 1. Supabase **staging** 프로젝트 생성 → `supabase link --project-ref <staging>` → `supabase migration list` → `supabase db push --dry-run` → 승인 후 `supabase db push`.
-2. staging Edge Function secrets 등록(대시보드) → `supabase functions deploy participant-lookup qna-submit qna-result saeteo-admin`.
-   공개 함수 3개는 대시보드에서도 "Verify JWT" OFF, `saeteo-admin`은 ON 확인.
+2. staging Edge Function secrets 등록(대시보드) → `supabase functions deploy participant-lookup participant-roster qna-submit qna-result saeteo-admin`.
+   공개 함수 4개(participant-lookup, participant-roster, qna-submit, qna-result)는 대시보드에서도 "Verify JWT" OFF, `saeteo-admin`은 ON 확인.
 3. staging에서 실제 HTTP·MFA·CAPTCHA·CORS·429 테스트(가상 데이터) → 운영 프로젝트에 같은 절차 → `docs/config.js` production 값 입력 PR → 리뷰·CI 후 merge → Pages 반영 → smoke test.
 
 ## Google Forms 연동 설정 (owner, 1회)
@@ -85,6 +85,20 @@ Supabase가 최종 명단의 기준이고, Google Forms는 응답을 읽어 오�
 7. 승인 후 `saeteo-admin` 함수를 다시 배포합니다.
 8. 관리 페이지 → 신청 명단 → "Google Forms 응답 가져오기"에 서비스 계정 이메일이 보이면 설정 완료입니다. owner가 폼 **편집 화면 주소**(`…/forms/d/<ID>/edit`, 응답용 `/d/e/…` 주소가 아님)를 넣고 "질문 불러오기" → 이름·전화번호·학부 질문 지정 → "이 폼 연결 저장".
 9. 행사가 끝나면 Cloud 콘솔에서 서비스 계정 키를 삭제하고, 폼 공동작업자에서 서비스 계정을 빼고, Supabase secret을 지웁니다. 키가 유출됐다고 의심되면 바로 키를 삭제(폐기)하고 새 키로 교체합니다.
+
+## 같은 조 조원 보기 (이메일 인증)
+- 이름+뒷자리 조 편성 조회는 **학부·조·조 번호·조원 수**만 보여 줍니다(이름 없음).
+- owner가 조 편성 메뉴의 "조원 명단 공개 켜기"를 누르면, 참가자가 조회 결과 아래 "같은 조 조원 보기" → 신청할 때 적은 이메일 → 메일로 받은 6자리 인증번호(10분, 1회용) → 같은 조 참가 확정자 명단을 봅니다. 본인은 "나"로 표시됩니다.
+- 이름은 **개인정보 활용에 동의한 조원끼리만** 서로 보입니다(상호 공개). 동의하지 않은 조원은 "비공개 조원"으로 표시됩니다. 참가자는 화면에서 자기 이름 공개를 끄고 켤 수 있습니다. 연락처·학과·이메일·신청 ID는 보여 주지 않습니다.
+- 동의·이메일 등록: Excel/CSV의 "개인정보 활용 동의" 열이나 Google Forms 동의 질문을 연결하면, **거부(비동의·동의하지 않음·아니오)라고 답한 사람을 뺀 모두**가 조원에게 이름 공개 + 이메일 인증 대상이 됩니다. 동의 열이 없는 파일은 기존 동의 정보를 바꾸지 않습니다. 이메일은 서버 비밀키로 만든 해시만 저장되고 화면에 다시 보이지 않습니다. 비동의로 바뀌면 이메일 해시도 지워집니다.
+- 조 편성 발표를 닫거나 명단이 바뀌어 발표가 자동으로 닫히면 조원 명단 공개도 자동으로 꺼집니다.
+
+운영 설정(owner, 1회, 무료):
+1. **Gmail SMTP**: 행사용 Gmail 계정 → Google 계정 보안 → 2단계 인증 사용 → "앱 비밀번호" 생성(16자리). Supabase 대시보드 → Authentication → Emails(SMTP Settings) → Enable custom SMTP: Host `smtp.gmail.com`, Port `465`, Username = 그 Gmail 주소, Password = 앱 비밀번호, Sender = 그 Gmail 주소·이름 "Color your KU". 앱 비밀번호는 대시보드에만 입력하고 채팅·GitHub에 올리지 않습니다. 개인 Gmail은 하루 약 500통까지 보낼 수 있습니다. 같은 SMTP로 운영진 초대 메일도 나갑니다.
+2. Authentication → Rate Limits에서 "Rate limit for sending emails"를 행사 규모에 맞게 올립니다(예: 시간당 100). Authentication → Providers → Email에서 Email OTP Expiration을 `600`초, OTP 길이 6자리로 둡니다. 공개 가입(Allow new users to sign up)은 **꺼 둔 채로** 둡니다(인증 계정은 서버가 신청 명단과 맞는 사람에게만 만듭니다).
+3. Authentication → Email Templates → **Magic Link** 템플릿을 `supabase/templates/participant_otp.html` 내용으로 바꿉니다(링크 없이 `{{ .Token }}` 6자리만, 카카오톡 인앱 브라우저에서도 입력 가능).
+4. Edge Function secret `EMAIL_HMAC_KEY`(무작위 32바이트 이상, 예: `openssl rand -hex 32`)를 대시보드에 등록합니다. **운영 중에 바꾸면 저장된 이메일 인증이 모두 무효**가 되므로 바꾸지 않습니다.
+5. 승인 후 migration 적용 → `saeteo-admin`, `participant-lookup`, `participant-roster` 배포(`participant-roster`는 Verify JWT OFF, 함수가 직접 세션을 검증).
 
 ## 장애 대응·복구
 - 개인정보 노출/오작동 의심: owner가 공개 설정에서 조회·질문 접수 OFF, 조 편성 "발표 취소".

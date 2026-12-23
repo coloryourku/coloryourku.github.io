@@ -271,7 +271,7 @@
       // Number of characters used in the email OTP.
       "otp_length": 6,
       // Number of seconds before the email OTP expires (defaults to 1 hour).
-      "otp_expiry": 3600,
+      "otp_expiry": 600,
 
       // Use a production-ready SMTP server
       // "smtp": {
@@ -284,6 +284,13 @@
       //   "sender_name": "Admin"
       // },
 
+      // 참가자 조원 확인용 6자리 인증번호(링크 없이 숫자만). 운영(대시보드) 템플릿도 같은 내용으로 바꾼다.
+      "template": {
+        "magic_link": {
+          "subject": "[Color your KU] 조원 확인 인증번호",
+          "content_path": "./supabase/templates/participant_otp.html"
+        }
+      },
       // Uncomment to customize email template
       // "template": {
       //   "invite": {
@@ -465,7 +472,8 @@
     "participant-lookup": { "verify_jwt": false },
     "qna-submit": { "verify_jwt": false },
     "qna-result": { "verify_jwt": false },
-    "saeteo-admin": { "verify_jwt": true }
+    "saeteo-admin": { "verify_jwt": true },
+    "participant-roster": { "verify_jwt": false }
   },
 
   "edge_runtime": {

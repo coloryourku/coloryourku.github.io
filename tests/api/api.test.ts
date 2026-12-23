@@ -5,7 +5,7 @@
 // 키는 `supabase status -o env`에서 읽고 출력하지 않는다. 데이터는 전부 합성.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.121.0";
 import * as OTPAuth from "npm:otpauth@9.6.0";
-import { assert, assertEquals } from "jsr:@std/assert@1";
+import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1";
 
 const env: Record<string, string> = {};
 {
@@ -82,6 +82,12 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
     assertEquals(q.status, 403);
     const t = await call("qna-result", { ticket_code: "A".repeat(22), captcha_token: CAPTCHA });
     assertEquals(t.status, 403);
+    // 조원 명단 인증번호 요청도 CAPTCHA 실패면 거부(발표·명단 공개가 켜져 있을 때)
+    await svc.from("saeteo_settings").update({ group_batch_applied_at: new Date().toISOString(), group_lookup_enabled: true }).eq("id", 1);
+    await svc.from("saeteo_settings").update({ group_roster_enabled: true }).eq("id", 1);
+    const rs = await call("participant-roster", { action: "start", name: "가상학생", phone: "1234", email: "x@example.invalid", captcha_token: CAPTCHA });
+    assertEquals(rs.status, 403);
+    await svc.from("saeteo_settings").update({ group_lookup_enabled: false }).eq("id", 1);
     await svc.from("saeteo_settings").update({ registration_lookup_enabled: false, qna_submission_enabled: false }).eq("id", 1);
   });
 } else {
@@ -210,7 +216,7 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       assertEquals(ok.status, 200);
       assertEquals(ok.json.result, { created: 4, updated: 0, unchanged: 0 });
       assertEquals((await adminCall(editor.aal2!, "participants.importPreview", { rows: [rows[0]] })).json.result, {
-        rows: [{ row: 1, application_ref: rows[0].application_ref, division_code: "BME", result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed", division_code: "BME" }, expected_row_version: 0, warning: null,
+        rows: [{ row: 1, application_ref: rows[0].application_ref, division_code: "BME", result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed", division_code: "BME", name_public: false, has_email: false }, expected_row_version: 0, warning: null,
           duplicate: false, duplicate_in_file: false, duplicate_in_db: false, needs_confirm: false }],
       });
       const list = await adminCall(editor.aal2!, "participants.list", { q: "가상동명", field: "name" });
@@ -377,7 +383,8 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       assertEquals(s.complete, true);
       assertEquals((await adminCall(owner.aal2!, "groups.publishAll", { expected_revision: s.settings.group_revision })).status, 200);
       const look = await call("participant-lookup", { mode: "group", name: "가상정책하나", phone: "0505", captcha_token: CAPTCHA });
-      assertEquals(look.json, { ok: true, items: [["조", "2조"]] });
+      // 이름 없이 학부·조·조 번호·조원 수만
+      assertEquals(look.json, { ok: true, items: [["학부", "보건정책관리학부"], ["조", "2조"], ["조 번호", "2"], ["조원 수", "1명"]] });
       // 한 학부 명단 변경 → 그 학부만 무효, 발표 닫힘
       const pl = (await adminCall(editor.aal2!, "participants.list", { q: more[2].application_ref, field: "application_ref" })).json.result as { items: { id: string; row_version: number }[] };
       assertEquals((await adminCall(editor.aal2!, "participants.cancel", { id: pl.items[0].id, expected_row_version: pl.items[0].row_version })).status, 200);
@@ -560,6 +567,105 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
         .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}(:?\d{2})?|Z)?/g, "<ts>");
       for (const secretish of ["가상학생", "가상동명", "0007", "가상 질문", "가상 답변"]) assert(!txt.includes(secretish), `audit excludes PII/text (${secretish})`);
       assert((audit.json.result as { total: number }).total > 10);
+    });
+
+    await t.step("조원 명단: 기본 조회는 이름 없음·이메일 6자리 인증·같은 조만·상호 공개·본인 표시·스위치·세션", async () => {
+      const MAIL = API.replace(":54321", ":54324");
+      const codeFor = async (to: string) => {
+        let id = "";
+        for (let i = 0; i < 30 && !id; i++) {
+          const r = await (await fetch(`${MAIL}/api/v1/search?query=${encodeURIComponent("to:" + to)}`)).json();
+          id = r.messages?.[0]?.ID ?? "";
+          if (!id) await new Promise((res) => setTimeout(res, 300));
+        }
+        if (!id) return "";
+        const msg = await (await fetch(`${MAIL}/api/v1/message/${id}`)).json();
+        return /\b(\d{6})\b/.exec(String(msg.Text ?? msg.HTML))?.[1] ?? "";
+      };
+      const mails = async (to: string) =>
+        ((await (await fetch(`${MAIL}/api/v1/search?query=${encodeURIComponent("to:" + to)}`)).json()).messages ?? []).length;
+      // 합성 참가자: 같은 조 3명(동의 2, 비동의 1) + 다른 조 1명. 이메일은 서버에서 해시로만 저장
+      const em = (n: string) => `roster-${n}-${RUN}@example.invalid`;
+      const R = (n: string, last4: string, consent: boolean, email: string) => ({ application_ref: `RS-${RUN}-${n}`, name: `가상조원${n}`,
+        phone_last4: last4, department: "가상학과", division: "BSM", application_status: "confirmed", name_public: consent, email });
+      const imp = await adminCall(editor.aal2!, "participants.importCommit", { rows: [
+        R("1", "0301", true, em("1")), R("2", "0302", true, em("2")), R("3", "0303", false, em("3")), R("4", "0304", true, em("4"))] });
+      assertEquals(imp.status, 200);
+      const stored = (await svc.from("saeteo_participants").select("application_ref,email_hash,name_public").like("application_ref", `RS-${RUN}-%`).order("application_ref")).data!;
+      assert(stored.every((x) => x.email_hash === null || /^[0-9a-f]{64}$/.test(x.email_hash)), "해시만 저장");
+      assertEquals(stored.map((x) => x.email_hash !== null), [true, true, false, true]); // 비동의자는 이메일 저장 안 함
+      assert(!JSON.stringify(stored).includes("example.invalid"));
+      const list = await adminCall(editor.aal2!, "participants.list", { q: `RS-${RUN}-1`, field: "application_ref" });
+      const it = (list.json.result as { items: Record<string, unknown>[] }).items[0];
+      assertEquals([it.has_email, it.name_public, "email_hash" in it], [true, true, false]);
+      // 조 배정 + 발표(테스트용으로 DB 직접 설정)
+      const g = (await svc.from("saeteo_groups").insert([{ division_code: "BSM", group_code: `R${RUN}a`, group_name: "가상A조" },
+        { division_code: "BSM", group_code: `R${RUN}b`, group_name: "가상B조" }]).select("id,group_code")).data!;
+      const gid = (c: string) => g.find((x) => x.group_code === `R${RUN}${c}`)!.id;
+      await svc.from("saeteo_participants").update({ group_id: gid("a") }).in("application_ref", [`RS-${RUN}-1`, `RS-${RUN}-2`, `RS-${RUN}-3`]);
+      await svc.from("saeteo_participants").update({ group_id: gid("b") }).eq("application_ref", `RS-${RUN}-4`);
+      await svc.from("saeteo_settings").update({ group_batch_applied_at: new Date().toISOString(), group_lookup_enabled: true }).eq("id", 1);
+
+      // 기본 이름+뒷자리 조회: 학부·조·조 번호·조원 수만
+      const lk = await call("participant-lookup", { mode: "group", name: "가상조원1", phone: "0301", captcha_token: CAPTCHA });
+      assertEquals(lk.json, { ok: true, items: [["학부", "바이오시스템의과학부"], ["조", "가상A조"], ["조 번호", `R${RUN}a`], ["조원 수", "3명"]] });
+
+      // 명단 공개 OFF: 인증번호 요청 자체가 닫힘
+      const start = (n: string, last4: string, email: string) =>
+        call("participant-roster", { action: "start", name: `가상조원${n}`, phone: last4, email, captcha_token: CAPTCHA });
+      assertEquals((await start("1", "0301", em("1"))).json.ok, false);
+      assertEquals((await adminCall(editor.aal2!, "groups.rosterSet", { enabled: true })).status, 403);
+      assertEquals((await adminCall(owner.aal2!, "groups.rosterSet", { enabled: true })).status, 200);
+      assertEquals((await adminCall(owner.aal2!, "groups.summary")).json.result && ((await adminCall(owner.aal2!, "groups.summary")).json.result as { settings: { group_roster_enabled: boolean } }).settings.group_roster_enabled, true);
+
+      // 다른 사람 이메일·비동의자: 같은 응답, 메일 발송 없음
+      const wrong = await start("1", "0301", em("2"));
+      const right = await start("2", "0302", em("2"));
+      assertEquals(wrong.json, right.json);
+      assertEquals((await start("3", "0303", em("3"))).json, right.json);
+      assertEquals(await mails(em("3")), 0);
+      assertEquals((await call("participant-roster", { action: "start", name: "가상조원2", phone: "0302", email: "not-an-email", captcha_token: CAPTCHA })).status, 400);
+      assertEquals((await call("participant-roster", { action: "start", name: "가상조원2", phone: "0302", email: em("2") })).status, 400); // CAPTCHA 없음
+      const code2 = await codeFor(em("2"));
+      assertMatch(code2, /^\d{6}$/);
+      assertEquals(await mails(em("2")), 1); // 다른 사람 이름으로 요청한 건 발송 안 됨
+
+      // 인증: 틀린 번호 거부 → 맞는 번호로 세션 + 명단
+      const bad = await call("participant-roster", { action: "verify", email: em("2"), code: code2 === "000000" ? "111111" : "000000" });
+      assertEquals(bad.json.ok, false);
+      const ok = await call("participant-roster", { action: "verify", email: em("2"), code: code2 });
+      assertEquals(ok.json.ok, true);
+      const session = ok.json.session as string;
+      assertEquals(ok.json.members, [{ name: "가상조원2", me: true }, { name: "가상조원1", me: false }, { name: null, me: false }]);
+      assertEquals([ok.json.division, ok.json.group_name, ok.json.member_count, ok.json.me_public], ["바이오시스템의과학부", "가상A조", 3, true]);
+      const txt = JSON.stringify(ok.json);
+      for (const s of ["0301", "0302", "RS-", "example.invalid", "가상학과", "가상조원4", "가상B조"]) assert(!txt.includes(s), `명단 응답에 ${s} 없음`);
+      // 같은 번호 재사용 불가
+      assertEquals((await call("participant-roster", { action: "verify", email: em("2"), code: code2 })).json.ok, false);
+
+      // 세션: 다시 보기 / 위조·운영진 토큰 거부
+      assertEquals((await call("participant-roster", { action: "roster", session })).json.member_count, 3);
+      assertEquals((await call("participant-roster", { action: "roster", session: "x".repeat(40) })).status, 401);
+      assertEquals((await call("participant-roster", { action: "roster", session: owner.aal2! })).status, 401);
+      // 상호 공개: 내가 비공개로 바꾸면 다른 조원 이름도 안 보임
+      const off = await call("participant-roster", { action: "consent", session, name_public: false });
+      assertEquals(off.json.members, [{ name: "가상조원2", me: true }, { name: null, me: false }, { name: null, me: false }]);
+      assertEquals((await call("participant-roster", { action: "consent", session, name_public: true })).json.me_public, true);
+
+      // 발표 취소 → 명단 공개 자동 OFF → 세션이 있어도 불가
+      await svc.from("saeteo_settings").update({ group_lookup_enabled: false }).eq("id", 1);
+      const closed = await call("participant-roster", { action: "roster", session });
+      assertEquals(closed.json.ok, false);
+      assertEquals((await svc.from("saeteo_settings").select("group_roster_enabled").eq("id", 1).single()).data!.group_roster_enabled, false);
+      // 로그아웃 후 세션 사용 불가
+      await call("participant-roster", { action: "logout", session });
+      await svc.from("saeteo_settings").update({ group_lookup_enabled: true }).eq("id", 1);
+      await svc.from("saeteo_settings").update({ group_roster_enabled: true }).eq("id", 1);
+      assertEquals((await call("participant-roster", { action: "roster", session })).status, 401);
+      // 정리
+      await svc.from("saeteo_settings").update({ group_lookup_enabled: false }).eq("id", 1);
+      await svc.from("saeteo_participants").delete().like("application_ref", `RS-${RUN}-%`);
+      await svc.from("saeteo_groups").delete().in("id", g.map((x) => x.id));
     });
 
     await t.step("운영진 초대: owner+AAL2 전용·기본 editor·owner 확인·중복/덮어쓰기 금지·재발송·취소·복구·요청 제한·기록", async () => {

@@ -161,9 +161,10 @@ select is((public.saeteo_apply_group_batch($j$[
 select is((select string_agg(p.application_ref||'='||g.group_key,',' order by p.application_ref) from public.saeteo_participants p join public.saeteo_groups g on g.id=p.group_id),
   'A-1=BME:1,B-1=HES:1,B-2=HPM:1','전체 반영도 학부별 조로 배정');
 select lives_ok($q$select public.saeteo_set_group_publication(true,'30000000-0000-4000-8000-000000000001'::uuid,(select group_revision from public.saeteo_settings where id=1))$q$,'전체 반영 뒤 발표');
-select is(public.saeteo_lookup_participant('group','가상비일','0021')#>>'{items,0,1}','1조','공개 조회는 조명만');
-select is((select count(*) from jsonb_object_keys(public.saeteo_lookup_participant('group','가상비일','0021'))),2::bigint,'조회 응답 최소(학부 미포함)');
-select ok(public.saeteo_lookup_participant('group','가상비일','0021')::text !~ '(HES|보건환경)','조회 응답에 학부 없음');
+select is(public.saeteo_lookup_participant('group','가상비일','0021')#>>'{items,1,1}','1조','공개 조회: 조명');
+select is(public.saeteo_lookup_participant('group','가상비일','0021')#>>'{items,0,1}','보건환경융합과학부','공개 조회: 소속 학부');
+select is((select count(*) from jsonb_object_keys(public.saeteo_lookup_participant('group','가상비일','0021'))),2::bigint,'조회 응답 최소(ok·items만)');
+select ok(public.saeteo_lookup_participant('group','가상비일','0021')::text !~ '(가상|HES-)','조회 응답에 이름 없음');
 
 select throws_ok($q$select public.saeteo_apply_division_group_batch('[{"application_ref":"A-1","group_code":"1","group_name":"1조"}]'::jsonb,
   gen_random_uuid(),'BME',0)$q$,'P0001','not authorized','관리자 아닌 actor 거부');

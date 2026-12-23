@@ -5,13 +5,14 @@
 // 범위(scope): forms.body.readonly(질문 목록), forms.responses.readonly(응답). 쓰기 권한은 요청하지 않는다.
 // 로컬 테스트 전용: SAETEO_GOOGLE_TEST_BASE는 SUPABASE_URL이 로컬일 때만 쓰인다(운영에서는 무시).
 import { HttpError } from "./http.ts";
+import { consentAnswer } from "./email.ts";
 
 const SCOPES = "https://www.googleapis.com/auth/forms.body.readonly https://www.googleapis.com/auth/forms.responses.readonly";
 const MAX_RESPONSES = 5000;
 
 type ServiceAccount = { client_email: string; private_key: string };
 export type FormQuestion = { questionId: string; title: string; kind: string };
-export type FormResponse = { responseId: string; lastSubmittedTime: string; answers: Record<string, string> };
+export type FormResponse = { responseId: string; lastSubmittedTime: string; respondentEmail?: string; answers: Record<string, string> };
 
 function isLocal(): boolean {
   try {
@@ -129,7 +130,11 @@ export async function listResponses(formId: string): Promise<FormResponse[]> {
         const vals = (ans?.textAnswers?.answers ?? []).map((x: { value?: string }) => String(x.value ?? ""));
         answers[qid] = vals.join(", ");
       }
-      out.push({ responseId: String(resp.responseId ?? ""), lastSubmittedTime: String(resp.lastSubmittedTime ?? ""), answers });
+      out.push({
+        responseId: String(resp.responseId ?? ""), lastSubmittedTime: String(resp.lastSubmittedTime ?? ""), answers,
+        // 폼이 "이메일 주소 수집"을 켠 경우 응답자 이메일(인증용으로만, 서버에서 해시로 바꾼다)
+        ...(typeof resp.respondentEmail === "string" ? { respondentEmail: resp.respondentEmail } : {}),
+      });
       if (out.length > MAX_RESPONSES) throw new HttpError(400, "too_many", "응답이 5000개를 넘습니다. 관리자에게 문의해 주세요.");
     }
     pageToken = typeof r.nextPageToken === "string" ? r.nextPageToken : "";
@@ -138,14 +143,16 @@ export async function listResponses(formId: string): Promise<FormResponse[]> {
   return out;
 }
 
-export type FormMapping = { name?: string; phone?: string; division?: string; department?: string };
+export type FormMapping = { name?: string; phone?: string; division?: string; department?: string; email?: string; consent?: string };
 
 /**
  * 응답 → 신청 명단 행. 신청 ID = "GF-" + responseId(응답을 수정해도 바뀌지 않음 → 같은 사람 중복 등록 방지).
  * 신청 상태는 응답에서 받지 않는다: 새 응답은 접수(pending), 기존 행은 DB의 현재 상태를 그대로 쓴다(호출자가 채움).
+ * 개인정보 활용 동의 질문을 연결하면: 명시적 거부가 아닌 응답은 모두 "조원에게 이름 공개 + 이메일 인증 사용"(name_public=true).
+ * 이메일: 폼이 수집한 응답자 이메일 우선, 없으면 연결한 이메일 질문의 답. 호출자가 해시로 바꾼다.
  */
 export function responseToRow(r: FormResponse, m: FormMapping, phoneMode: "full" | "last4"):
-  { row: Record<string, string>; issues: string[] } {
+  { row: Record<string, string | boolean>; issues: string[] } {
   const issues: string[] = [];
   const a = (k?: string) => (k ? (r.answers[k] ?? "") : "").trim();
   if (!/^[A-Za-z0-9_-]{1,150}$/.test(r.responseId)) issues.push("응답 ID 형식 오류");
@@ -166,6 +173,7 @@ export function responseToRow(r: FormResponse, m: FormMapping, phoneMode: "full"
       department,
       division,
       application_status: "pending",
+      ...(m.consent ? { name_public: consentAnswer(a(m.consent)), email: (r.respondentEmail ?? "").trim() || a(m.email) } : {}),
     },
     issues,
   };

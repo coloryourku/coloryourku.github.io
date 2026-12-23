@@ -84,7 +84,7 @@
     Captcha: Captcha,
     post: post,
     settings: function () {
-      return rest('saeteo_settings?select=registration_lookup_enabled,group_lookup_enabled,qna_submission_enabled&id=eq.1')
+      return rest('saeteo_settings?select=registration_lookup_enabled,group_lookup_enabled,group_roster_enabled,qna_submission_enabled&id=eq.1')
         .then(function (rows) { return rows[0] || {}; });
     },
     content: function () {

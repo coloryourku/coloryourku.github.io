@@ -89,7 +89,7 @@ select throws_ok($q$select public.saeteo_admin_save_form_config('40000000-0000-4
 select throws_ok($q$select public.saeteo_admin_save_form_config('40000000-0000-4000-8000-000000000001'::uuid,1,'bad id!','가상 폼',
   '{"name":"1a2b","phone":"3c4d","division":"5e6f"}'::jsonb,'full')$q$,'P0001','invalid form id','폼 ID 형식');
 select throws_ok($q$select public.saeteo_admin_save_form_config('40000000-0000-4000-8000-000000000001'::uuid,1,'1FAIpQLSdTESTFORMID123','가상 폼',
-  '{"name":"1a2b","phone":"3c4d","division":"5e6f","email":"x"}'::jsonb,'full')$q$,'P0001','invalid mapping key','허용하지 않는 매핑 키(이메일 등)');
+  '{"name":"1a2b","phone":"3c4d","division":"5e6f","student_id":"x"}'::jsonb,'full')$q$,'P0001','invalid mapping key','허용하지 않는 매핑 키(학번 등)');
 select is((public.saeteo_admin_save_form_config('40000000-0000-4000-8000-000000000001'::uuid,1,'1FAIpQLSdTESTFORMID123','가상 폼',
   '{"name":"1a2b","phone":"3c4d","division":"5e6f","department":null}'::jsonb,'full'))->>'row_version','2','owner 저장');
 select throws_ok($q$select public.saeteo_admin_save_form_config('40000000-0000-4000-8000-000000000001'::uuid,1,null,null,'{}'::jsonb,'full')$q$,

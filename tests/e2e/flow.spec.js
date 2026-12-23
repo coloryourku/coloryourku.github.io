@@ -284,7 +284,9 @@ test('참가자 조회: 신청 상태·조명만, 동명이인 거부 (Turnstile
   await expect(site.locator('.p-lookup .res dt')).toHaveText('신청 상태');
   await site.screenshot({ path: 'test-results/flow-lookup.png', fullPage: true });
   form = await lookup('group', '가상학생', '0007');
-  await expect(site.locator('.p-group .res dd')).toHaveText('1조', { timeout: 30_000 });
+  // 기본 조회: 학부·조·조 번호·조원 수만(이름 없음). 조원 명단 공개 전이라 "같은 조 조원 보기" 없음
+  await expect(site.locator('.p-group .res.result dd')).toHaveText(['바이오의공학부', '1조', '1', '1명'], { timeout: 30_000 });
+  await expect(site.locator('.p-group').getByRole('button', { name: '같은 조 조원 보기' })).toHaveCount(0);
   form = await lookup('group', '가상동명', '1111');
   // 동명이인(같은 이름·뒷자리 2명)은 '찾지 못함'과 같은 안내로 거부 — 결과 카드에 표시, 조 이름 없음
   await expect(site.locator('.p-group .result h3')).toHaveText('신청 정보를 확인할 수 없습니다', { timeout: 30_000 });
@@ -296,6 +298,63 @@ test('참가자 조회: 신청 상태·조명만, 동명이인 거부 (Turnstile
   await site.locator('.p-lookup [data-go=home]').click();
   await expect(site.locator('.p-lookup .res')).toBeHidden();
   await expect(site.locator('#lookup-phone')).toHaveValue('');
+});
+
+test('같은 조 조원 보기: 동의·이메일 등록(관리자) → owner 명단 공개 ON → 이메일 6자리 인증 → 명단(나 표시) → 상호 공개 → 닫기', async () => {
+  const email = `e2e-roster-${RUN}@example.invalid`;
+  // 관리자: E2E-001에게 개인정보 활용 동의 + 이메일 등록(이메일은 해시로만 저장, 다시 보이지 않음)
+  await admin.getByRole('button', { name: '신청 명단' }).click();
+  await admin.locator('tr', { hasText: 'E2E-001' }).getByRole('button', { name: '수정' }).click();
+  await admin.getByLabel('개인정보 활용 동의(같은 조 조원에게 이름 공개·이메일 인증)').check();
+  await admin.getByLabel('이메일', { exact: true }).fill(email);
+  await admin.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(toast()).toContainText('저장했습니다');
+  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toContainText('공개·이메일');
+  await expect(admin.locator('body')).not.toContainText(email);
+  // owner: 조원 명단 공개 켜기(발표 중일 때만 가능)
+  await admin.getByRole('button', { name: '조 편성', exact: true }).click();
+  const finalCard = admin.getByRole('region', { name: '최종 검수 및 전체 발표' });
+  await finalCard.getByRole('button', { name: '조원 명단 공개 켜기' }).click();
+  await expect(toast()).toContainText('조원 명단 공개를 켰습니다');
+  await expect(finalCard).toContainText('조원 명단: 공개 중');
+
+  // 참가자: 기본 조회 → 같은 조 조원 보기 → 이메일 → 인증번호(로컬 Mailpit) → 명단
+  await lookup('group', '가상학생', '0007');
+  await expect(site.locator('.p-group .res.result dd').first()).toHaveText('바이오의공학부', { timeout: 30_000 });
+  await site.locator('.p-group').getByRole('button', { name: '같은 조 조원 보기' }).click();
+  await site.getByLabel('신청할 때 적은 이메일').fill(email);
+  await site.getByRole('button', { name: '인증번호 받기' }).click();
+  await expect(site.getByLabel('인증번호 6자리')).toBeVisible({ timeout: 30_000 });
+  let code = '';
+  await expect.poll(async () => {
+    const r = await (await fetch(`${MAIL()}/api/v1/search?query=${encodeURIComponent('to:' + email)}`)).json();
+    const id = r.messages?.[0]?.ID;
+    if (!id) return false;
+    const m = await (await fetch(`${MAIL()}/api/v1/message/${id}`)).json();
+    code = /\b(\d{6})\b/.exec(String(m.Text))?.[1] ?? '';
+    return !!code;
+  }, { timeout: 30_000 }).toBe(true);
+  await site.getByLabel('인증번호 6자리').fill(code === '000000' ? '111111' : '000000');
+  await site.getByRole('button', { name: '확인' }).click();
+  await expect(site.locator('.roster .msg')).toContainText('인증번호가 맞지 않거나 만료', { timeout: 30_000 });
+  await site.getByLabel('인증번호 6자리').fill(code);
+  await site.getByRole('button', { name: '확인' }).click();
+  const roster = site.locator('.res.roster');
+  await expect(roster.getByRole('heading', { name: '같은 조 조원' })).toBeVisible({ timeout: 30_000 });
+  await expect(roster.locator('dd')).toHaveText(['바이오의공학부', '1조', '1', '1명']);
+  await expect(roster.locator('ul.members li')).toHaveText(['가상학생 나']);
+  await expect(roster).not.toContainText('0007');
+  await expect(roster).not.toContainText(email);
+  await site.screenshot({ path: 'test-results/flow-roster-390.png', fullPage: true });
+  // 세션은 저장소·주소에 남지 않는다
+  expect(await site.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + location.href)).not.toContain('eyJ');
+  // 내 이름 비공개로 바꾸기(상호 공개 안내)
+  await roster.getByLabel('조원에게 내 이름 공개').uncheck();
+  await expect(roster).toContainText('내 이름을 공개하지 않으면 다른 조원의 이름도 볼 수 없습니다');
+  await roster.getByLabel('조원에게 내 이름 공개').check();
+  await expect(roster).toContainText('개인정보 활용에 동의한 조원끼리만');
+  await roster.getByRole('button', { name: '명단 닫기' }).click();
+  await expect(roster).toBeHidden();
 });
 
 test('익명 질문 → 접수번호 1회 표시 → 운영진 답변 → 접수번호로 확인', async () => {
@@ -341,6 +400,7 @@ test('명단 상태 변경 시 조 발표 자동 종료, 작업 이력에 개인
   await admin.getByRole('button', { name: '조 편성', exact: true }).click();
   const finalCard = admin.getByRole('region', { name: '최종 검수 및 전체 발표' });
   await expect(finalCard).toContainText('조 편성 조회: 비공개');
+  await expect(finalCard).toContainText('조원 명단: 비공개'); // 발표가 닫히면 조원 명단 공개도 자동 OFF
   // 취소한 사람의 학부(보건정책관리학부)만 바뀌고, 바이오의공학부 반영은 그대로
   const overview = admin.locator('section.card').first();
   await expect(overview.locator('tr', { hasText: '보건정책관리학부' })).toContainText('확정자 없음');

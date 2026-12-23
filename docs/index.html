@@ -1209,6 +1209,121 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
   const showState = (res, key) => { const [kind, title, note] = RESULT[key]; showResult(res, kind, title, null, note); };
   const resetResult = res => { res.hidden = true; res.replaceChildren(); res.className = 'res result'; };
 
+  /* ───────── 같은 조 구성원 보기(조 편성 조회 결과 아래) ─────────
+     이름+뒷자리 조회는 학부·조·조원 수만 보여 주고, 조원 이름은 신청할 때 적은 이메일로 받은 6자리 인증번호를
+     확인한 뒤에만 보여 줍니다. 인증 세션은 이 화면의 메모리에만 두고(저장소·주소에 남기지 않음) 화면을 떠나면 지웁니다.
+     이름은 개인정보 활용에 동의한 조원끼리만 서로 보입니다(상호 공개). 연락처·학과·이메일·신청 ID는 받지 않습니다. */
+  let rosterOpen = false;
+  const Roster = (anchor, who) => {
+    const box = h('div'); box.className = 'res result roster'; box.hidden = true; box.setAttribute('aria-live', 'polite'); box.tabIndex = -1;
+    anchor.after(box);
+    let session = null, seq = 0;
+    const captchaHolder = h('div');
+    const captcha = new SaeteoAPI.Captcha(Object.assign(captchaHolder, { className: 'cf', hidden: true }), 'roster');
+    const msg = () => { const m = h('p'); m.className = 'msg'; m.setAttribute('role', 'status'); return m; };
+    const input = (id, label, attrs) => {
+      const l = h('label', label); l.htmlFor = id;
+      const i = document.createElement('input'); i.id = id;
+      for (const k in attrs) i.setAttribute(k, attrs[k]);
+      return [l, i];
+    };
+    const end = () => {
+      if (session) SaeteoAPI.post('participant-roster', { action: 'logout', session }).catch(() => {});
+      session = null;
+    };
+    const reset = () => { seq++; end(); box.hidden = true; box.replaceChildren(); };
+    const draw = r => {
+      const ul = h('ul'); ul.className = 'members';
+      r.members.forEach(m => {
+        const li = h('li', m.name || '비공개 조원');
+        if (!m.name) li.className = 'private';
+        if (m.me) { const b = h('span', '나'); b.className = 'me'; li.append(' ', b); }
+        ul.append(li);
+      });
+      const tg = document.createElement('input'); tg.type = 'checkbox'; tg.id = 'roster-public'; tg.checked = !!r.me_public;
+      const tl = h('label', '조원에게 내 이름 공개', ); tl.htmlFor = 'roster-public'; tl.prepend(tg); tl.className = 'check';
+      const m = msg();
+      tg.addEventListener('change', async () => {
+        tg.disabled = true; m.textContent = '';
+        try {
+          const d = await SaeteoAPI.post('participant-roster', { action: 'consent', session, name_public: tg.checked });
+          if (d && d.ok) { draw(d); box.querySelector('#roster-public').focus(); return; }
+          if (d && d.status === 401) { start('인증이 만료되었습니다. 다시 인증해 주세요.'); return; }
+          tg.checked = !tg.checked; m.textContent = (d && d.error) || '바꾸지 못했습니다. 잠시 후 다시 시도해 주세요.';
+        } catch (e) { tg.checked = !tg.checked; m.textContent = '바꾸지 못했습니다. 잠시 후 다시 시도해 주세요.'; }
+        tg.disabled = false;
+      });
+      const close = h('button', '명단 닫기'); close.type = 'button'; close.className = 'btn line';
+      close.addEventListener('click', reset);
+      const dl = document.createElement('dl');
+      for (const [k, v] of [['학부', r.division], ['조', r.group_name], ['조 번호', r.group_code], ['조원 수', r.member_count + '명']]) {
+        const row = document.createElement('div'); row.append(h('dt', k), h('dd', String(v))); dl.append(row);
+      }
+      box.replaceChildren(h('h3', '같은 조 조원'), dl, ul,
+        h('p', r.me_public ? '개인정보 활용에 동의한 조원끼리만 서로 이름이 보입니다. 동의하지 않은 조원은 "비공개 조원"으로 표시됩니다.'
+          : '내 이름을 공개하지 않으면 다른 조원의 이름도 볼 수 없습니다(서로 공개한 조원끼리만 이름이 보입니다).'),
+        tl, m, h('p', '이 명단은 같은 조 조원에게만 보입니다. 캡처해서 다른 곳에 올리지 말아 주세요.'), close);
+      box.hidden = false;
+    };
+    const verify = email => {
+      const f = document.createElement('form'); f.noValidate = true;
+      const [cl, code] = input('roster-code', '인증번호 6자리', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6' });
+      const b = h('button', '확인'); b.className = 'btn';
+      const again = h('button', '이메일 다시 입력'); again.type = 'button'; again.className = 'btn line';
+      again.addEventListener('click', () => start());
+      const m = msg(); m.textContent = '입력한 정보가 신청 명단과 일치하면 인증번호 6자리를 이메일로 보냈습니다. 10분 안에 입력해 주세요. 메일이 오지 않으면 스팸함을 확인해 주세요.';
+      f.append(cl, code, b, m);
+      f.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (b.disabled) return;
+        if (!/^\d{6}$/.test(code.value)) { m.textContent = '인증번호 6자리를 숫자로 입력해 주세요.'; code.focus(); return; }
+        const my = ++seq; b.disabled = true; m.textContent = '확인하고 있습니다.';
+        try {
+          const d = await SaeteoAPI.post('participant-roster', { action: 'verify', email, code: code.value });
+          if (my !== seq) return;
+          if (d && d.ok && d.session) { session = d.session; draw(d); box.focus({ preventScroll: true }); return; }
+          m.textContent = d && d.status === 429 ? '요청이 많습니다. 잠시 후 다시 시도해 주세요.' : (d && d.error) || '확인하지 못했습니다.';
+        } catch (err) { m.textContent = NO_NET; }
+        finally { b.disabled = false; }
+      });
+      box.replaceChildren(h('h3', '같은 조 조원 보기'), f, again);
+      code.focus();
+    };
+    const start = note => {
+      end();
+      const f = document.createElement('form'); f.noValidate = true;
+      const [el, email] = input('roster-email', '신청할 때 적은 이메일', { type: 'email', autocomplete: 'email', maxlength: '254', inputmode: 'email' });
+      const b = h('button', '인증번호 받기'); b.className = 'btn';
+      const m = msg(); if (note) m.textContent = note;
+      f.append(el, email, captchaHolder, b, m);
+      f.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (b.disabled) return;
+        const v = email.value.trim();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { m.textContent = '이메일 주소를 확인해 주세요.'; email.focus(); return; }
+        const my = ++seq; b.disabled = true; m.textContent = '';
+        try {
+          let token;
+          try { token = await captcha.token(); } catch (err) { m.textContent = NO_CAPTCHA; return; }
+          const w = who();
+          const d = await SaeteoAPI.post('participant-roster', { action: 'start', name: w.name, phone: w.phone, email: v, captcha_token: token });
+          if (my !== seq) return;
+          if (d && d.ok) verify(v);
+          else m.textContent = d && d.status === 429 ? '요청이 많습니다. 잠시 후 다시 시도해 주세요.' : d && d.status === 403 ? NO_CAPTCHA : (d && d.error) || NO_NET;
+        } catch (err) { m.textContent = NO_NET; }
+        finally { b.disabled = false; }
+      });
+      box.replaceChildren(h('h3', '같은 조 조원 보기'),
+        h('p', '조원 이름은 신청할 때 적은 이메일로 본인 확인을 한 뒤에 볼 수 있습니다. 개인정보 활용에 동의한 조원의 이름만 보입니다.'), f);
+      box.hidden = false;
+    };
+    return { start, reset, offer() {
+      const b = h('button', '같은 조 조원 보기'); b.type = 'button'; b.className = 'btn line';
+      b.addEventListener('click', () => { start(); box.querySelector('#roster-email').focus(); });
+      return b;
+    } };
+  };
+
   const lookups = [...document.querySelectorAll('form[data-mode]')].map(f => {
     const msg = f.querySelector('.msg'), btn = f.querySelector('button'), res = f.nextElementSibling;
     const group = f.dataset.mode === 'group', label = { idle: btn.textContent, busy: '조회하고 있습니다.' };
@@ -1218,18 +1333,20 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
     const api = {
       group,
       setOpen(open, note) { if (busy) return; name.disabled = phone.disabled = btn.disabled = !open; msg.textContent = open ? '' : (note || ready); },
-      clear() { seq++; resetResult(res); phone.value = ''; if (!btn.disabled) msg.textContent = ''; },
+      clear() { seq++; resetResult(res); if (roster) roster.reset(); phone.value = ''; if (!btn.disabled) msg.textContent = ''; },
     };
+    let roster = null;
     if (!LOOKUP_API) { msg.textContent = ready; return api; }
     msg.textContent = '조회 가능 여부를 확인하고 있습니다.';
     // 입력을 고치면 이전 결과를 바로 지웁니다(다른 사람 결과가 남아 보이지 않도록).
-    [name, phone].forEach(i => i.addEventListener('input', () => { if (!busy && !res.hidden) resetResult(res); }));
+    [name, phone].forEach(i => i.addEventListener('input', () => { if (!busy && !res.hidden) resetResult(res); if (roster) roster.reset(); }));
     const captcha = new SaeteoAPI.Captcha(captchaBox(btn), group ? 'group' : 'lookup');
+    if (group) roster = Roster(res, () => ({ name: name.value, phone: phone.value }));
     f.addEventListener('submit', async e => {
       e.preventDefault();
       if (busy || btn.disabled) return;
       const my = ++seq;
-      resetResult(res); msg.textContent = '';
+      resetResult(res); if (roster) roster.reset(); msg.textContent = '';
       if (!name.value.trim()) { msg.textContent = '이름을 입력해 주세요.'; name.focus(); return; }
       if (!/^\d{4}$/.test(phone.value)) { msg.textContent = '전화번호 뒷자리 4개를 숫자로 입력해 주세요.'; phone.focus(); return; }
       busy = true; busyBtn(btn, true, label);
@@ -1240,9 +1357,12 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
         const d = await SaeteoAPI.post('participant-lookup', { mode: f.dataset.mode, name: name.value, phone: phone.value, captcha_token: token });
         show(() => {
           const item = d && d.ok && Array.isArray(d.items) ? d.items.find(x => Array.isArray(x) && x[1]) : null;
-          if (d && d.ok && item) showResult(res, group ? '' : (item[1] === '취소' ? 'warn' : ''), group ? '조 편성 결과' : '신청 정보 확인 결과', d.items.filter(x => Array.isArray(x) && x[1]),
-            group ? '조원 명단은 공개하지 않습니다. 행사 당일 안내에 따라 모여 주세요.' : (item[1] === '접수' ? '신청이 접수되었습니다. 참가 확정은 운영진 확인 후 안내합니다.' : item[1] === '취소' ? '취소된 신청입니다. 착오라면 운영진에게 문의해 주세요.' : ''));
-          else if (d && d.ok) showState(res, group ? 'unassigned' : 'none');
+          if (d && d.ok && item) {
+            showResult(res, group ? '' : (item[1] === '취소' ? 'warn' : ''), group ? '조 편성 결과' : '신청 정보 확인 결과', d.items.filter(x => Array.isArray(x) && x[1]),
+            group ? (rosterOpen ? '같은 조 조원 이름은 아래 "같은 조 조원 보기"에서 이메일 인증 후 볼 수 있습니다.' : '조원 명단은 아직 공개되지 않았습니다. 행사 당일 안내에 따라 모여 주세요.')
+              : (item[1] === '접수' ? '신청이 접수되었습니다. 참가 확정은 운영진 확인 후 안내합니다.' : item[1] === '취소' ? '취소된 신청입니다. 착오라면 운영진에게 문의해 주세요.' : ''));
+            if (group && rosterOpen) res.append(roster.offer());
+          } else if (d && d.ok) showState(res, group ? 'unassigned' : 'none');
           else if (d && d.status === 429) showState(res, 'limited');
           else if (d && d.status === 403) showState(res, 'captcha');
           else if (d && d.status >= 500) showState(res, 'server');
@@ -1383,6 +1503,7 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
     settingsBusy = true;
     SaeteoAPI.settings().then(s => {
       lookups.forEach(x => x.setOpen(!!(x.group ? s.group_lookup_enabled : s.registration_lookup_enabled)));
+      rosterOpen = !!(s.group_lookup_enabled && s.group_roster_enabled);
       setAsk(!!s.qna_submission_enabled, '현재 질문 접수 기간이 아닙니다.');
     }, () => {
       lookups.forEach(x => x.setOpen(false, NO_NET));

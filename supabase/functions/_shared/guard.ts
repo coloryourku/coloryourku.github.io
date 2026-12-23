@@ -6,7 +6,7 @@ import { secret, serviceClient } from "./env.ts";
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const enc = new TextEncoder();
 
-export async function hmacHex(keyName: "RATE_LIMIT_HMAC_KEY" | "QNA_HMAC_KEY", message: string): Promise<string> {
+export async function hmacHex(keyName: "RATE_LIMIT_HMAC_KEY" | "QNA_HMAC_KEY" | "EMAIL_HMAC_KEY", message: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret(keyName)), { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
   ]);

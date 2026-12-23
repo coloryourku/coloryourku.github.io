@@ -107,3 +107,24 @@ test('상태 열을 지정했는데 빈 칸이면 기본 상태로 채우지 않
   const { issues } = CSV.participantRows(p, m, false, { defaultStatus: 'pending' });
   assert.match(issues[0].join(), /신청 상태/);
 });
+
+test('개인정보 활용 동의 열: 거부만 비공개, 동의·빈 칸은 공개(이메일 포함), 동의 열 없으면 동의 정보 안 보냄', () => {
+  const H = ['신청 ID', '이름', '뒷자리', '학부', '상태', '이메일 주소', '개인정보 수집 및 이용에 동의하십니까?'];
+  const p = { header: H, rows: [
+    ['A-1', '가상일', '0001', '바이오의공학부', '접수', 'a@example.invalid', '동의합니다'],
+    ['A-2', '가상이', '0002', '바이오의공학부', '접수', 'b@example.invalid', '동의하지 않습니다'],
+    ['A-3', '가상삼', '0003', '바이오의공학부', '접수', 'c@example.invalid', ''],
+    ['A-4', '가상사', '0004', '바이오의공학부', '접수', 'not-email', '동의'],
+  ] };
+  const fields = ['application_ref', 'name', 'phone_last4', 'division', 'department', 'application_status', 'email', 'consent'];
+  const m = CSV.guessMapping(p.header, fields);
+  assert.deepEqual([m.email, m.consent], [5, 6]);
+  const { rows, issues } = CSV.participantRows(p, m, false);
+  assert.deepEqual(rows.map(r => [r.name_public, r.email]), [[true, 'a@example.invalid'], [false, undefined], [true, 'c@example.invalid'], [true, 'not-email']]);
+  assert.match(issues[3].join(), /이메일 형식/);
+  const noConsent = CSV.participantRows(p, { ...m, consent: -1 }, false).rows[0];
+  assert.equal('name_public' in noConsent, false);
+  assert.equal('email' in noConsent, false);
+  for (const no of ['비동의', '미동의', '동의 안 함', '아니오', 'No']) assert.equal(CSV.consentAnswer(no), false, no);
+  for (const yes of ['동의', '예', '동의합니다', '']) assert.equal(CSV.consentAnswer(yes), true, yes);
+});

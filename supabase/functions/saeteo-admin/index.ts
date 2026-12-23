@@ -9,6 +9,7 @@ import { takeRateLimits } from "../_shared/guard.ts";
 import {
   FORM_ID_RE, type FormMapping, getFormQuestions, googleStatus, listResponses, responseToRow,
 } from "../_shared/google-forms.ts";
+import { consentFields } from "../_shared/email.ts";
 import type { User } from "npm:@supabase/supabase-js@2.121.0";
 
 type Payload = Record<string, unknown>;
@@ -19,7 +20,7 @@ const OWNER = new Set([
   "participants.assignmentTemplate", "participants.export", "groups.publishAll", "groups.hideAll",
   "settings.update", "admins.list", "admins.save", "admins.disable", "audit.list",
   "admins.invite", "admins.inviteResend", "admins.inviteCancel", "admins.inviteRepair",
-  "forms.questions", "forms.saveConfig",
+  "forms.questions", "forms.saveConfig", "groups.rosterSet",
 ]);
 
 function uuid(v: unknown, field = "id"): string {
@@ -208,6 +209,15 @@ function division(v: unknown, nullable = true): string | null {
   return v;
 }
 const IMPORT_MAX = 1000;
+/** 명단 행: 허용 열만 + 동의·이메일(이메일 원문은 해시로 바꾸고 버린다). 클라이언트가 보낸 email_hash는 받지 않는다. */
+async function rowsWithConsent(rows: unknown[], fields: string[]): Promise<Payload[]> {
+  const out: Payload[] = [];
+  for (const r of rows) {
+    const o = obj(r, "row");
+    out.push({ ...pick(o, fields), ...(await consentFields(o)) });
+  }
+  return out;
+}
 function formId(v: unknown): string {
   if (typeof v !== "string") throw new HttpError(400, "invalid_input", "폼 ID가 필요합니다.");
   // 폼 주소 전체를 붙여 넣어도 /forms/d/<ID>/ 에서 ID만 꺼낸다(응답용 /d/e/ 주소는 편집 ID가 아니므로 거부).
@@ -230,7 +240,12 @@ async function formSnapshot(actor: string): Promise<{ title: string; hash: strin
     { form_id: string | null; form_title: string | null; mapping: FormMapping; phone_mode: "full" | "last4" };
   if (!cfg.form_id) throw new HttpError(400, "not_configured", "연결된 Google 폼이 없습니다. owner가 먼저 폼을 연결해 주세요.");
   const responses = await listResponses(cfg.form_id);
-  const rows: SnapRow[] = responses.map((r) => ({ ...responseToRow(r, cfg.mapping, cfg.phone_mode), submitted_at: r.lastSubmittedTime }));
+  const rows: SnapRow[] = [];
+  for (const r of responses) {
+    const x = responseToRow(r, cfg.mapping, cfg.phone_mode);
+    const { email, ...row } = x.row as Record<string, unknown>;
+    rows.push({ row: { ...row, ...(await consentFields({ ...row, email })) } as Record<string, string>, issues: x.issues, submitted_at: r.lastSubmittedTime });
+  }
   const refs = rows.map((x) => x.row.application_ref);
   const status = new Map<string, string>();
   for (let i = 0; i < refs.length; i += 500) {
@@ -341,7 +356,7 @@ const handlers: Record<string, Handler> = {
   "participants.list": async (p) => {
     const { from, to } = page(p);
     let q = serviceClient().from("saeteo_participants")
-      .select(`${PARTICIPANT_COLS},${GROUP_EMBED}(group_code,group_name)`, { count: "exact" })
+      .select(`${PARTICIPANT_COLS},name_public,email_hash,${GROUP_EMBED}(group_code,group_name)`, { count: "exact" })
       .order("created_at", { ascending: true }).order("application_ref").range(from, to);
     if (["pending", "confirmed", "cancelled"].includes(String(p.status))) q = q.eq("application_status", p.status as string);
     if (p.division === "NONE") q = q.is("division_code", null);
@@ -352,10 +367,13 @@ const handlers: Record<string, Handler> = {
     }
     const { data, error, count } = await q;
     if (error) dbError(error);
-    return { items: data, total: count };
+    // 이메일 해시는 화면으로 보내지 않고 등록 여부만 알린다.
+    const items = (data ?? []).map(({ email_hash, ...x }) => ({ ...x, has_email: !!email_hash }));
+    return { items, total: count };
   },
-  "participants.save": (p, a) => {
-    const data = pick(obj(p.data), PARTICIPANT_FIELDS);
+  "participants.save": async (p, a) => {
+    const raw = obj(p.data);
+    const data = { ...pick(raw, PARTICIPANT_FIELDS), ...(await consentFields(raw)) };
     if (version(p.expected_row_version, true) === null && (typeof data.application_ref !== "string" || !data.application_ref.trim())) {
       data.application_ref = `manual-${crypto.randomUUID()}`; // 원본 폼 ID가 없을 때 서버가 발급
     }
@@ -367,13 +385,13 @@ const handlers: Record<string, Handler> = {
     rpc("saeteo_admin_cancel_participant", { p_actor: a.userId, p_id: uuid(p.id), p_expected_version: version(p.expected_row_version) }),
   "participants.importPreview": async (p, a) => ({
     rows: await rpc("saeteo_admin_preview_participants", {
-      p_actor: a.userId, p_rows: arr(p.rows, IMPORT_MAX).map((r) => pick(obj(r, "row"), PARTICIPANT_FIELDS)),
+      p_actor: a.userId, p_rows: await rowsWithConsent(arr(p.rows, IMPORT_MAX), PARTICIPANT_FIELDS),
     }),
   }),
-  "participants.importCommit": (p, a) =>
+  "participants.importCommit": async (p, a) =>
     rpc("saeteo_admin_import_participants", {
       p_actor: a.userId,
-      p_rows: arr(p.rows, IMPORT_MAX).map((r) => pick(obj(r, "row"), [...PARTICIPANT_FIELDS, "expected_row_version", "confirm_change"])),
+      p_rows: await rowsWithConsent(arr(p.rows, IMPORT_MAX), [...PARTICIPANT_FIELDS, "expected_row_version", "confirm_change"]),
     }),
   "participants.stats": (_p, a) => rpc("saeteo_admin_participant_stats", { p_actor: a.userId }),
 
@@ -389,7 +407,7 @@ const handlers: Record<string, Handler> = {
   "forms.saveConfig": (p, a) => {
     const m = obj(p.mapping, "mapping");
     const mapping: Record<string, string | null> = {};
-    for (const k of ["name", "phone", "division", "department"]) {
+    for (const k of ["name", "phone", "division", "department", "email", "consent"]) {
       const v = m[k];
       if (v === null || v === undefined || v === "") mapping[k] = null;
       else if (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v)) mapping[k] = v;
@@ -412,7 +430,10 @@ const handlers: Record<string, Handler> = {
     }
     return {
       form_title: snap.title, snapshot: snap.hash, total: snap.rows.length,
-      items: snap.rows.map((x, i) => ({ ...x.row, submitted_at: x.submitted_at, issues: x.issues, preview: results[i] })),
+      items: snap.rows.map((x, i) => {
+        const { email_hash, ...row } = x.row as Record<string, unknown>;
+        return { ...row, has_email: typeof email_hash === "string" && email_hash !== "invalid", submitted_at: x.submitted_at, issues: x.issues, preview: results[i] };
+      }),
     };
   },
   "forms.syncCommit": async (p, a) => {
@@ -461,7 +482,15 @@ const handlers: Record<string, Handler> = {
     if (error) dbError(error);
     return { items: data };
   },
-  "groups.summary": (_p, a) => rpc("saeteo_admin_group_summary", { p_actor: a.userId }),
+  "groups.summary": async (_p, a) => {
+    const s = await rpc("saeteo_admin_group_summary", { p_actor: a.userId }) as { settings: Record<string, unknown> };
+    const { data, error } = await serviceClient().from("saeteo_settings").select("group_roster_enabled").eq("id", 1).single();
+    if (error) dbError(error);
+    s.settings.group_roster_enabled = data.group_roster_enabled;
+    return s;
+  },
+  "groups.rosterSet": (p, a) =>
+    rpc("saeteo_admin_set_group_roster", { p_actor: a.userId, p_enabled: bool(p.enabled, "enabled") }),
   // division이 있으면 그 학부만, 없으면 기존처럼 전체 학부 CSV.
   "groups.importPreview": (p, a) => {
     const rows = arr(p.rows, 2000).map((r) => pick(obj(r, "row"), GROUP_ROW_FIELDS));

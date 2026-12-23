@@ -48,7 +48,7 @@ async function ask(page, mode, state, resp, name = '가상', phone = '0007') {
   await p.getByLabel('전화번호 뒷자리 4개').fill(phone);
   await p.locator('form button.btn').click();
   await expect(p.locator('form button.btn')).toHaveText(mode === 'group' ? '조 편성 조회' : '신청 정보 조회');
-  return p.locator('.result');
+  return p.locator('.result:not(.roster)');
 }
 
 for (const mode of ['lookup', 'group']) {
@@ -57,7 +57,7 @@ for (const mode of ['lookup', 'group']) {
     await page.goto('/#' + mode);
     const p = page.locator('.p-' + mode);
     await expect(p.locator('form button.btn')).toBeEnabled();
-    const res = p.locator('.result');
+    const res = p.locator('.result:not(.roster)');
     await expect(res).toBeHidden();
 
     const ok = mode === 'group' ? [['조', LONG]] : [['신청 상태', '참가 확정']];
@@ -154,4 +154,48 @@ test('좁은 화면: 사람 확인 위젯이 종이 안에 들어감', async ({ 
   if (fits.compactNeeded) expect(fits.height, 'compact widget (tall)').toBeGreaterThan(110);
   else expect(fits.height, 'normal widget').toBeLessThan(110);
   expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test('같은 조 조원 보기(가상 응답): 긴 이름·비공개 조원·나 표시가 종이 안에서 넘치지 않음, 세션은 저장하지 않음', async ({ page }) => {
+  const state = await mockApi(page);
+  await page.route(`${API}/rest/v1/saeteo_settings*`, r => r.fulfill({ json: [{ registration_lookup_enabled: true, group_lookup_enabled: true, group_roster_enabled: true, qna_submission_enabled: true }] }));
+  const calls = [];
+  const roster = { ok: true, division: '보건환경융합과학부', group_name: LONG, group_code: '12', member_count: 4, me_public: true,
+    members: [{ name: '가상긴이름참가자가상긴이름참가자가상긴이름', me: true }, { name: '가상조원', me: false }, { name: null, me: false }, { name: null, me: false }] };
+  await page.route(`${API}/functions/v1/participant-roster`, r => {
+    const b = r.request().postDataJSON(); calls.push(b);
+    if (b.action === 'start') return r.fulfill({ json: { ok: true, message: 'sent' } });
+    if (b.action === 'verify') return r.fulfill({ json: { ...roster, session: 'eyJ.fake.session', expires_in: 3600 } });
+    if (b.action === 'consent') return r.fulfill({ json: { ...roster, me_public: b.name_public, members: roster.members.map(m => m.me ? m : { ...m, name: b.name_public ? m.name : null }) } });
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/#group');
+  const p = page.locator('.p-group');
+  await expect(p.locator('form button.btn')).toBeEnabled();
+  await ask(page, 'group', state, { json: { ok: true, items: [['학부', '보건환경융합과학부'], ['조', LONG], ['조 번호', '12'], ['조원 수', '4명']] } });
+  await p.getByRole('button', { name: '같은 조 조원 보기' }).click();
+  await p.getByLabel('신청할 때 적은 이메일').fill('virtual@example.invalid');
+  await p.getByRole('button', { name: '인증번호 받기' }).click();
+  await p.getByLabel('인증번호 6자리').fill('123456');
+  await p.getByRole('button', { name: '확인' }).click();
+  const box = p.locator('.res.roster');
+  await expect(box.locator('ul.members li')).toHaveText(['가상긴이름참가자가상긴이름참가자가상긴이름 나', '가상조원', '비공개 조원', '비공개 조원']);
+  expect(calls.find(c => c.action === 'start')).toMatchObject({ name: '가상', phone: '0007', email: 'virtual@example.invalid', captcha_token: 'test-token' });
+  // 넘침 없음
+  const over = await page.evaluate(() => {
+    const paper = document.querySelector('.p-group .paper'), pr = paper.getBoundingClientRect(), out = [];
+    paper.querySelectorAll('*').forEach(e => { const r = e.getBoundingClientRect(); if (r.width && (r.right > pr.right + .5 || r.left < pr.left - .5)) out.push(e.tagName + '.' + e.className); });
+    return out;
+  });
+  expect(over).toEqual([]);
+  await noHorizontalOverflow(page);
+  // 상호 공개 토글: 끄면 다른 조원 이름 숨김
+  await box.getByLabel('조원에게 내 이름 공개').uncheck();
+  await expect(box.locator('ul.members li').nth(1)).toHaveText('비공개 조원');
+  expect(calls.at(-1)).toMatchObject({ action: 'consent', session: 'eyJ.fake.session', name_public: false });
+  // 세션 토큰은 저장소·주소에 남지 않고, 입력을 고치면 명단이 사라지며 세션 종료 요청
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + location.href)).not.toContain('eyJ');
+  await p.getByLabel('전화번호 뒷자리 4개').fill('0008');
+  await expect(box).toBeHidden();
+  await expect.poll(() => calls.at(-1).action).toBe('logout');
 });

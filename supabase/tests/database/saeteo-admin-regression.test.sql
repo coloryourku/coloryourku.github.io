@@ -114,7 +114,9 @@ select lives_ok($q$
 select public.saeteo_set_group_publication(true,'10000000-0000-4000-8000-000000000001',
  (select group_revision from public.saeteo_settings where id=1))
 $q$,'owner announces complete batch');
-select is(public.saeteo_lookup_participant('group','테스트나','0007')#>>'{items,0,1}','2조','one published group name only');
+select is(public.saeteo_lookup_participant('group','테스트나','0007')#>>'{items,1,1}','2조','own group name');
+select is((select jsonb_agg(x->>0) from jsonb_array_elements(public.saeteo_lookup_participant('group','테스트나','0007')->'items') x),
+  '["학부","조","조 번호","조원 수"]'::jsonb,'group lookup returns only division, group, number and member count (no names)');
 select is(public.saeteo_lookup_participant('group','테스트가','1111')->>'ok','false','duplicate input cannot reveal a group');
 reset role;
 

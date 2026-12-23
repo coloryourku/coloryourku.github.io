@@ -43,7 +43,7 @@ export function serviceClient(): SupabaseClient {
 }
 
 /** 독립 랜덤 32바이트 이상 비밀값. 미설정/짧으면 fail closed. */
-export function secret(name: "RATE_LIMIT_HMAC_KEY" | "QNA_HMAC_KEY" | "TURNSTILE_SECRET_KEY"): string {
+export function secret(name: "RATE_LIMIT_HMAC_KEY" | "QNA_HMAC_KEY" | "EMAIL_HMAC_KEY" | "TURNSTILE_SECRET_KEY"): string {
   const v = Deno.env.get(name) ?? "";
   const min = name === "TURNSTILE_SECRET_KEY" ? 20 : 32;
   if (v.length < min) throw new HttpError(503, "not_configured", "서비스 준비 중입니다.");

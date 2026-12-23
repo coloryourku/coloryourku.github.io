@@ -12,7 +12,8 @@ add_google_test() {
   echo "SAETEO_GOOGLE_TEST_BASE=http://host.docker.internal:54399" >> "$f"
   echo "GOOGLE_SERVICE_ACCOUNT_JSON={\"client_email\":\"local-test@example.invalid\",\"private_key\":\"$key\"}" >> "$f"
 }
-if [ -e "$f" ]; then add_google_test; echo "$f already exists (not overwritten; local Google test entries ensured)"; exit 0; fi
+add_email_key() { grep -q '^EMAIL_HMAC_KEY=' "$f" 2>/dev/null || echo "EMAIL_HMAC_KEY=$(openssl rand -hex 32)" >> "$f"; }
+if [ -e "$f" ]; then add_google_test; add_email_key; echo "$f already exists (not overwritten; local Google test entries ensured)"; exit 0; fi
 {
   echo "ALLOWED_ORIGINS=http://127.0.0.1:8080,http://localhost:8080"
   # Cloudflare Turnstile 공식 테스트 secret: 항상 통과. 운영 secret과 분리.
@@ -20,6 +21,7 @@ if [ -e "$f" ]; then add_google_test; echo "$f already exists (not overwritten; 
   echo "TURNSTILE_ALLOWED_HOSTNAMES="
   echo "RATE_LIMIT_HMAC_KEY=$(openssl rand -hex 32)"
   echo "QNA_HMAC_KEY=$(openssl rand -hex 32)"
+  echo "EMAIL_HMAC_KEY=$(openssl rand -hex 32)"
   echo "CLIENT_IP_HEADER="
 } > "$f"
 add_google_test

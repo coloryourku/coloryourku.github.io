@@ -26,3 +26,17 @@
 .qna .ticket-card .btn.line{margin-top:12px;background:transparent;color:var(--crimson);box-shadow:inset 0 0 0 1.5px var(--crimson)}
 .qna .ticket-card .btn.line:active{background:var(--ku-surface-mid)}
 .qna .ticket-card>p.ticket-warn{margin-top:12px}
+/* 같은 조 조원 보기 */
+.res.roster form{margin-top:12px}
+.res.roster form input{display:block;width:100%;height:52px;margin-top:8px;padding:0 16px;border:1px solid var(--edge);border-radius:var(--r-control);background:#fff;color:var(--ink);font:400 var(--t-m) var(--font);-webkit-appearance:none;appearance:none}
+.res.roster form input:focus{outline:2px solid var(--crimson);outline-offset:-1px}
+.res.roster form label{display:block;margin-top:12px;font-weight:700}
+.res.roster form .btn{margin-top:14px}
+.res.roster>p,.res.roster form .msg{margin-top:10px;font-size:var(--t-s);line-height:22px;color:var(--mute);white-space:pre-line;overflow-wrap:anywhere}
+.res.roster ul.members{list-style:none;margin:14px 0 0;padding:0;border-top:1px solid var(--ku-border)}
+.res.roster ul.members li{padding:12px 4px;border-bottom:1px solid var(--ku-border);font-size:var(--t-m);color:var(--ink);overflow-wrap:anywhere}
+.res.roster ul.members li.private{color:var(--mute)}
+.res.roster .me{display:inline-block;margin-left:6px;padding:2px 8px;border-radius:999px;background:var(--crimson);color:#fff;font-size:12px;font-weight:700;vertical-align:middle}
+.res.roster label.check{display:flex;gap:8px;align-items:center;margin-top:14px;font-weight:700;color:var(--ink)}
+.res.roster label.check input{width:20px;height:20px;accent-color:var(--crimson)}
+.res.result .btn.line,.res.roster .btn.line{margin-top:12px;background:transparent;color:var(--crimson);box-shadow:inset 0 0 0 1.5px var(--crimson)}

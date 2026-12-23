@@ -56,10 +56,11 @@ insert into auth.users(id,email) values
 insert into public.saeteo_admins(user_id,display_name,role) values
  ('10000000-0000-4000-8000-000000000001','CI owner','owner'),
  ('10000000-0000-4000-8000-000000000002','CI editor','editor');
-insert into public.saeteo_participants(application_ref,name,phone_last4,department,application_status) values
- ('CI-001','테스트가','1111','테스트학과','confirmed'),
- ('CI-002','테스트나','0007','테스트학과','confirmed'),
- ('CI-003','테스트가','1111','다른 테스트학과','pending');
+-- 20261224000000 이후 참가 확정자는 학부(division_code)가 필요하다.
+insert into public.saeteo_participants(application_ref,name,phone_last4,department,application_status,division_code) values
+ ('CI-001','테스트가','1111','테스트학과','confirmed','BME'),
+ ('CI-002','테스트나','0007','테스트학과','confirmed','BME'),
+ ('CI-003','테스트가','1111','다른 테스트학과','pending',null);
 
 -- 개인정보와 조회
 select is(public.saeteo_lookup_participant('lookup','테스트나','0007')->>'ok','false','initial lookup disabled');
@@ -81,7 +82,7 @@ select public.saeteo_apply_group_batch(
  '[{"application_ref":"CI-001","group_code":"G01","group_name":"1조"}]'::jsonb,
  '10000000-0000-4000-8000-000000000001',
  (select group_revision from public.saeteo_settings where id=1))
-$q$,'P0001','batch must cover every confirmed participant exactly once','missing confirmed participant rejects complete batch');
+$q$,'P0001','batch must cover every confirmed participant of the division exactly once','missing confirmed participant rejects complete batch');
 select throws_ok($q$
 select public.saeteo_apply_group_batch(
  '[{"application_ref":"CI-001","group_code":"G01","group_name":"1조"},{"application_ref":"CI-001","group_code":"G02","group_name":"2조"}]'::jsonb,

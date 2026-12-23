@@ -73,3 +73,9 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 details>summary{cursor:pointer;font-weight:700;padding:4px 0}
 details[open]>summary{margin-bottom:8px}
 label.note input[type=checkbox]{width:auto;margin-right:6px;vertical-align:middle}
+nav.subtabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+nav.subtabs button{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink);font:600 14px var(--font);cursor:pointer}
+nav.subtabs button[aria-current=page]{background:var(--ink);color:#fff;border-color:var(--ink)}
+tr[aria-current=true] td{background:#fbf1f3}
+ul.checks{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:4px}
+ul.checks li{font-size:14px;white-space:normal;overflow-wrap:anywhere}

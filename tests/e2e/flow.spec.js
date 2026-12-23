@@ -79,17 +79,18 @@ test('공개 설정 열기 + 공지 발행 → 참가자 화면 반영', async (
 test('신청 명단 CSV: 오류 행 차단 → 수정본 일괄 등록', async () => {
   await admin.getByRole('button', { name: '신청 명단' }).click();
   await admin.getByRole('button', { name: 'CSV 일괄 가져오기' }).click();
-  const header = '신청 ID,이름,전화번호,학과,상태\n';
+  const header = '신청 ID,이름,전화번호,학부,학과,상태\n';
   await admin.getByLabel('CSV 파일').setInputFiles(csv('bad.csv', header +
-    'E2E-001,가상학생,010-0000-0007,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,다른가상학과,접수\nE2E-004,가상오류,12,가상학과,\n'));
+    'E2E-001,가상학생,010-0000-0007,바이오의공학부,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,,다른가상학과,접수\nE2E-004,가상오류,12,,가상학과,\nE2E-005,가상무학부,010-5555-5555,,가상학과,참가 확정\n'));
   await admin.getByRole('button', { name: '파일 읽기' }).click();
   await admin.getByRole('button', { name: '미리보기(검증)' }).click();
-  await expect(admin.locator('.pv')).toContainText('오류 1행');
+  await expect(admin.locator('.pv')).toContainText('오류 2행');
+  await expect(admin.locator('.pv')).toContainText('참가 확정자는 학부가 필요합니다');
   await expect(admin.locator('.pv')).toContainText('동명이인 가능');
   await expect(admin.locator('.pv button')).toBeDisabled();
 
   await admin.getByLabel('CSV 파일').setInputFiles(csv('good.csv', header +
-    'E2E-001,가상학생,010-0000-0007,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,다른가상학과,접수\n'));
+    'E2E-001,가상학생,010-0000-0007,바이오의공학부,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,,다른가상학과,접수\n'));
   await admin.getByRole('button', { name: '파일 읽기' }).click();
   await admin.getByRole('button', { name: '미리보기(검증)' }).click();
   await expect(admin.locator('.pv')).toContainText('오류 없음');
@@ -97,30 +98,66 @@ test('신청 명단 CSV: 오류 행 차단 → 수정본 일괄 등록', async (
   await expect(toast()).toContainText('신규 3');
   await expect(admin.locator('table').first()).toContainText('E2E-003');
   await expect(admin.locator('table').first()).toContainText('0007');
+  await expect(admin.locator('tr', { hasText: 'E2E-002' })).toContainText('보건정책관리학부');
+  await expect(admin.locator('tr', { hasText: 'E2E-003' })).toContainText('학부 미지정');
 });
 
-test('조 편성: 양식 다운로드 → 전체 CSV 반영 → owner 전체 발표', async () => {
+test('학부별 조 편성: 학부 양식 → 학부별 반영(같은 조 번호) → 다른 학부 거부 → 최종 검수 → 전체 발표', async () => {
   await admin.getByRole('button', { name: '조 편성', exact: true }).click();
+  await expect(admin.getByRole('heading', { name: '조 편성 (학부별)' })).toBeVisible();
+  const finalCard = admin.getByRole('region', { name: '최종 검수 및 전체 발표' });
+  await expect(finalCard.getByRole('button', { name: '조 편성 전체 발표' })).toBeDisabled();
+  const upload = async (div, name, body) => {
+    await admin.getByRole('navigation', { name: '학부 선택' }).getByRole('button', { name: div }).click();
+    const card = admin.getByRole('region', { name: `${div} 조 편성` });
+    await expect(card).toBeVisible();
+    await card.getByLabel(`${div} 조 편성 CSV 파일`).setInputFiles(csv(name, body));
+    await card.getByRole('button', { name: '파일 읽기' }).click();
+    await card.getByRole('button', { name: '미리보기(검증)' }).click();
+    return card;
+  };
+  // 바이오의공학부 양식: 그 학부 확정자만, 학부 열 포함
+  let card = admin.getByRole('region', { name: '바이오의공학부 조 편성' });
   const dlp = admin.waitForEvent('download');
-  await admin.getByRole('button', { name: '조 편성 양식 다운로드(owner)' }).click();
+  await card.getByRole('button', { name: '바이오의공학부 양식 다운로드(owner)' }).click();
   const dl = await dlp;
   const text = (await (await dl.createReadStream()).toArray()).join('');
   const lines = text.replace(/^\ufeff/, '').trim().split(/\r?\n/);
-  expect(lines[0]).toBe('application_ref,name,department,group_code,group_name');
-  expect(lines.length).toBe(3);  // 확정자 2명만
+  expect(lines[0]).toBe('application_ref,name,department,division,group_code,group_name');
+  expect(lines.length).toBe(2);  // 이 학부 확정자 1명만
+  expect(lines[1]).toContain('E2E-001');
+  expect(lines[1]).toContain('바이오의공학부');
   await dl.delete();             // 개인정보 파일 즉시 삭제
-  await admin.getByLabel('CSV 파일').setInputFiles(csv('groups.csv',
-    'application_ref,name,department,group_code,group_name\nE2E-001,가상학생,가상학과,G01,1조\nE2E-002,가상동명,가상학과,G02,2조\n'));
-  await admin.getByRole('button', { name: '파일 읽기' }).click();
-  await admin.getByRole('button', { name: '미리보기(검증)' }).click();
-  await expect(admin.locator('.pv')).toContainText('검증 통과: 확정자 2명 전원 포함');
-  await admin.getByLabel('기존 조 편성 전체를 이 CSV로 교체합니다(부분 반영 없음)').check();
-  await admin.getByRole('button', { name: '전체 조 편성 반영' }).click();
-  await expect(toast()).toContainText('반영 완료');
-  await expect(admin.locator('.stat').nth(1)).toContainText('0');
-  await admin.getByRole('button', { name: '조 편성 전체 발표' }).click();
+  const H = 'application_ref,name,department,division,group_code,group_name\n';
+
+  // 다른 학부 참가자를 섞으면 미리보기 오류, 반영 버튼 비활성
+  card = await upload('바이오의공학부', 'bme-bad.csv', H + 'E2E-001,가상학생,가상학과,바이오의공학부,1,1조\nE2E-002,가상동명,가상학과,보건정책관리학부,1,1조\n');
+  await expect(card.locator('.pv')).toContainText('다른 학부 참가자(보건정책관리학부)');
+  await expect(card.getByRole('button', { name: '바이오의공학부 조 편성 반영' })).toBeDisabled();
+
+  card = await upload('바이오의공학부', 'bme.csv', H + 'E2E-001,가상학생,가상학과,바이오의공학부,1,1조\n');
+  await expect(card.locator('.pv')).toContainText('검증 통과: 바이오의공학부 참가 확정자 1명 전원 포함');
+  await card.getByLabel('바이오의공학부의 기존 조 편성을 이 CSV로 교체합니다(다른 학부는 그대로, 부분 반영 없음)').check();
+  await card.getByRole('button', { name: '바이오의공학부 조 편성 반영' }).click();
+  await expect(toast()).toContainText('바이오의공학부 반영 완료');
+  await expect(finalCard.getByRole('button', { name: '조 편성 전체 발표' })).toBeDisabled(); // 보건정책관리학부 미반영
+
+  // 보건정책관리학부: 같은 조 번호 1 사용
+  card = await upload('보건정책관리학부', 'hpm.csv', H + 'E2E-002,가상동명,가상학과,보건정책관리학부,1,1조\n');
+  await expect(card.locator('.pv')).toContainText('검증 통과');
+  await card.getByLabel(/보건정책관리학부의 기존 조 편성을/).check();
+  await card.getByRole('button', { name: '보건정책관리학부 조 편성 반영' }).click();
+  await expect(toast()).toContainText('보건정책관리학부 반영 완료');
+  card = admin.getByRole('region', { name: '보건정책관리학부 조 편성' });
+  await expect(card.locator('table').first()).toContainText('1조');
+  const overview = admin.locator('section.card').first();
+  await expect(overview.locator('tr', { hasText: '바이오의공학부' })).toContainText('반영 완료');
+  await expect(overview.locator('tr', { hasText: '보건정책관리학부' })).toContainText('반영 완료');
+  await expect(finalCard.locator('li.err')).toHaveCount(0);
+  await admin.screenshot({ path: 'test-results/flow-groups-1140.png', fullPage: true });
+  await finalCard.getByRole('button', { name: '조 편성 전체 발표' }).click();
   await expect(toast()).toContainText('전체 발표했습니다');
-  await expect(admin.locator('.stat').nth(2)).toContainText('공개 중');
+  await expect(finalCard).toContainText('조 편성 조회: 공개 중');
 });
 
 async function lookup(view, name, phone) {
@@ -194,8 +231,12 @@ test('명단 상태 변경 시 조 발표 자동 종료, 작업 이력에 개인
   await row.getByRole('button', { name: '취소 처리' }).click();
   await expect(toast()).toContainText('취소 처리했습니다');
   await admin.getByRole('button', { name: '조 편성', exact: true }).click();
-  await expect(admin.locator('.stat').nth(2)).toContainText('비공개');
-  await expect(admin.locator('.card').first()).toContainText('유효한 전체 조 편성이 없습니다');
+  const finalCard = admin.getByRole('region', { name: '최종 검수 및 전체 발표' });
+  await expect(finalCard).toContainText('조 편성 조회: 비공개');
+  // 취소한 사람의 학부(보건정책관리학부)만 바뀌고, 바이오의공학부 반영은 그대로
+  const overview = admin.locator('section.card').first();
+  await expect(overview.locator('tr', { hasText: '보건정책관리학부' })).toContainText('확정자 없음');
+  await expect(overview.locator('tr', { hasText: '바이오의공학부' })).toContainText('반영 완료');
   await admin.getByRole('button', { name: '작업 이력' }).click();
   const audit = admin.locator('table');
   await expect(audit).toContainText('groups.publishAll');

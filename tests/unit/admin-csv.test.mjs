@@ -55,3 +55,19 @@ test('조 편성 CSV는 세 열만 추출', () => {
   const rows = CSV.groupRows(p, CSV.guessMapping(p.header, CSV.GROUP_HEADER));
   assert.deepEqual(rows, [{ application_ref: 'D-1', group_code: 'G01', group_name: '1조' }]);
 });
+
+test('학부 열: 학과·학부 열이 함께 있으면 각각 매핑, 행에 division 포함', () => {
+  const p = CSV.parseCSV('신청 ID,이름,뒷자리,학부,학과,상태\nD-1,가상,0007,보건정책관리학부,가상학과,확정');
+  const m = CSV.guessMapping(p.header, CSV.PARTICIPANT_HEADER);
+  assert.equal(m.department, 4);
+  assert.equal(m.division, 3);
+  const { rows } = CSV.participantRows(p, m, false);
+  assert.equal(rows[0].division, '보건정책관리학부');
+  assert.equal(rows[0].department, '가상학과');
+});
+
+test('조 편성 양식(학부 열 포함)을 다시 읽으면 학부도 함께 보냄', () => {
+  const p = CSV.parseCSV(CSV.GROUP_TEMPLATE_HEADER.join(',') + '\nD-1,가상,가상학과,바이오의공학부,1,1조');
+  const rows = CSV.groupRows(p, CSV.guessMapping(p.header, [...CSV.GROUP_HEADER, 'division']));
+  assert.deepEqual(rows, [{ application_ref: 'D-1', group_code: '1', group_name: '1조', division: '바이오의공학부' }]);
+});

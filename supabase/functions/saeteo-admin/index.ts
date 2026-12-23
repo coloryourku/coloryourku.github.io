@@ -193,8 +193,17 @@ function inviteError(e: { code?: string; status?: number; message?: string } | n
 
 const NOTICE_FIELDS = ["title", "body", "home_summary", "show_home", "pinned", "is_published", "published_at"];
 const QA_FIELDS = ["kind", "category", "question", "answer", "sort_order", "is_published", "published_at"];
-const PARTICIPANT_FIELDS = ["application_ref", "name", "phone_last4", "department", "application_status"];
-const PARTICIPANT_COLS = "id,application_ref,name,phone_last4,department,application_status,group_id,row_version,created_at,updated_at";
+const PARTICIPANT_FIELDS = ["application_ref", "name", "phone_last4", "department", "application_status", "division"];
+// 참가자→조 외래키가 2개(group_id, (group_id, division_code))라 PostgREST 임베드는 이름을 지정해야 한다.
+const GROUP_EMBED = "saeteo_groups!saeteo_participants_group_id_fkey";
+const GROUP_ROW_FIELDS = ["application_ref", "group_code", "group_name", "division"];
+/** 학부 코드(BME 등). 실제 존재 여부는 DB가 확인한다. */
+function division(v: unknown, nullable = true): string | null {
+  if (nullable && (v === null || v === undefined || v === "")) return null;
+  if (typeof v !== "string" || !/^[A-Z]{2,8}$/.test(v)) throw new HttpError(400, "invalid_input", "학부 코드가 올바르지 않습니다.");
+  return v;
+}
+const PARTICIPANT_COLS = "id,application_ref,name,phone_last4,department,application_status,division_code,group_id,row_version,created_at,updated_at";
 
 function contentHandlers(prefix: "notices" | "publicQa"): Record<string, Handler> {
   const table = prefix === "notices" ? "saeteo_notices" : "saeteo_public_qa";
@@ -287,9 +296,11 @@ const handlers: Record<string, Handler> = {
   "participants.list": async (p) => {
     const { from, to } = page(p);
     let q = serviceClient().from("saeteo_participants")
-      .select(`${PARTICIPANT_COLS},saeteo_groups(group_name)`, { count: "exact" })
+      .select(`${PARTICIPANT_COLS},${GROUP_EMBED}(group_code,group_name)`, { count: "exact" })
       .order("created_at", { ascending: true }).order("application_ref").range(from, to);
     if (["pending", "confirmed", "cancelled"].includes(String(p.status))) q = q.eq("application_status", p.status as string);
+    if (p.division === "NONE") q = q.is("division_code", null);
+    else if (p.division) q = q.eq("division_code", division(p.division) as string);
     if (typeof p.q === "string" && p.q.trim()) {
       const field = ["name", "application_ref", "department", "phone_last4"].includes(String(p.field)) ? String(p.field) : "name";
       q = q.ilike(field, `%${likeEscape(p.q.trim().normalize("NFC").slice(0, 80))}%`);
@@ -320,33 +331,52 @@ const handlers: Record<string, Handler> = {
       p_rows: arr(p.rows, 200).map((r) => pick(obj(r, "row"), [...PARTICIPANT_FIELDS, "expected_row_version"])),
     }),
   "participants.assignmentTemplate": async (p, a) => {
-    const cols = p.include_phone_last4 === true ? "application_ref,name,department,phone_last4" : "application_ref,name,department";
-    const { data, error } = await serviceClient().from("saeteo_participants").select(cols)
-      .eq("application_status", "confirmed").order("department").order("name").order("application_ref").limit(2000);
+    const cols = p.include_phone_last4 === true
+      ? "application_ref,name,department,division_code,phone_last4" : "application_ref,name,department,division_code";
+    const div = division(p.division);
+    let q = serviceClient().from("saeteo_participants").select(cols).eq("application_status", "confirmed");
+    if (div) q = q.eq("division_code", div);
+    const { data, error } = await q.order("division_code").order("department").order("name").order("application_ref").limit(2000);
     if (error) dbError(error);
     await rpc("saeteo_admin_log_export", { p_actor: a.userId, p_action: "participants.assignmentTemplate", p_count: data?.length ?? 0 });
     return { rows: data };
   },
   "participants.export": async (_p, a) => {
     const { data, error } = await serviceClient().from("saeteo_participants")
-      .select("application_ref,name,phone_last4,department,application_status,saeteo_groups(group_code,group_name)")
+      .select(`application_ref,name,phone_last4,department,application_status,division_code,${GROUP_EMBED}(group_code,group_name)`)
       .order("application_ref").limit(5000);
     if (error) dbError(error);
     await rpc("saeteo_admin_log_export", { p_actor: a.userId, p_action: "participants.export", p_count: data?.length ?? 0 });
     return { rows: data };
   },
 
+  "divisions.list": async () => {
+    const { data, error } = await serviceClient().from("saeteo_divisions").select("code,name,sort_order").order("sort_order");
+    if (error) dbError(error);
+    return { items: data };
+  },
   "groups.summary": (_p, a) => rpc("saeteo_admin_group_summary", { p_actor: a.userId }),
-  "groups.importPreview": (p, a) =>
-    rpc("saeteo_admin_preview_group_batch", {
-      p_actor: a.userId, p_rows: arr(p.rows, 2000).map((r) => pick(obj(r, "row"), ["application_ref", "group_code", "group_name"])),
-    }),
+  // division이 있으면 그 학부만, 없으면 기존처럼 전체 학부 CSV.
+  "groups.importPreview": (p, a) => {
+    const rows = arr(p.rows, 2000).map((r) => pick(obj(r, "row"), GROUP_ROW_FIELDS));
+    const div = division(p.division);
+    return div
+      ? rpc("saeteo_admin_preview_division_group_batch", { p_actor: a.userId, p_division: div, p_rows: rows })
+      : rpc("saeteo_admin_preview_group_batch", { p_actor: a.userId, p_rows: rows });
+  },
   "groups.applyBatch": async (p, a) => {
-    if (p.confirm_replace_all !== true) throw new HttpError(400, "invalid_input", "기존 조 편성 전체 교체를 확인해 주세요.");
+    const div = division(p.division);
+    if (p.confirm_replace_all !== true) {
+      throw new HttpError(400, "invalid_input", div ? "이 학부의 기존 조 편성 교체를 확인해 주세요." : "기존 조 편성 전체 교체를 확인해 주세요.");
+    }
+    const rows = arr(p.rows, 2000).map((r) => pick(obj(r, "row"), GROUP_ROW_FIELDS));
+    if (div) {
+      return await rpc("saeteo_apply_division_group_batch", {
+        p_rows: rows, p_actor: a.userId, p_division: div, p_expected_revision: version(p.expected_revision),
+      });
+    }
     const revision = await rpc("saeteo_apply_group_batch", {
-      p_rows: arr(p.rows, 2000).map((r) => pick(obj(r, "row"), ["application_ref", "group_code", "group_name"])),
-      p_actor: a.userId,
-      p_expected_revision: version(p.expected_revision),
+      p_rows: rows, p_actor: a.userId, p_expected_revision: version(p.expected_revision),
     });
     return { group_revision: revision };
   },

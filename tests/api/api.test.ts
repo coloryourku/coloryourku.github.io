@@ -192,10 +192,11 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
     });
 
     const rows = [
-      { application_ref: `T-${RUN}-1`, name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed" },
-      { application_ref: `T-${RUN}-2`, name: "가상동명", phone_last4: "1111", department: "가상학과", application_status: "confirmed" },
+      // 참가 확정자는 학부 필요(division: 코드 또는 학부 이름). 접수 상태는 학부 없이도 가능.
+      { application_ref: `T-${RUN}-1`, name: "가상학생", phone_last4: "0007", department: "가상학과", division: "BME", application_status: "confirmed" },
+      { application_ref: `T-${RUN}-2`, name: "가상동명", phone_last4: "1111", department: "가상학과", division: "보건정책관리학부", application_status: "confirmed" },
       { application_ref: `T-${RUN}-3`, name: "가상동명", phone_last4: "1111", department: "다른가상학과", application_status: "pending" },
-      { application_ref: `T-${RUN}-4`, name: "가상취소", phone_last4: "4444", department: "가상학과", application_status: "cancelled" },
+      { application_ref: `T-${RUN}-4`, name: "가상취소", phone_last4: "4444", department: "가상학과", division: "BME", application_status: "cancelled" },
     ];
 
     await t.step("명단 CSV 미리보기/일괄 등록/개별 수정", async () => {
@@ -209,12 +210,19 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       assertEquals(ok.status, 200);
       assertEquals(ok.json.result, { created: 4, updated: 0, unchanged: 0 });
       assertEquals((await adminCall(editor.aal2!, "participants.importPreview", { rows: [rows[0]] })).json.result, {
-        rows: [{ row: 1, application_ref: rows[0].application_ref, result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed" }, expected_row_version: 0, warning: null }],
+        rows: [{ row: 1, application_ref: rows[0].application_ref, division_code: "BME", result: "unchanged", errors: [], changed_fields: [], current: { name: "가상학생", phone_last4: "0007", department: "가상학과", application_status: "confirmed", division_code: "BME" }, expected_row_version: 0, warning: null }],
       });
       const list = await adminCall(editor.aal2!, "participants.list", { q: "가상동명", field: "name" });
       assertEquals((list.json.result as { total: number }).total, 2);
       const tooMany = await adminCall(editor.aal2!, "participants.importPreview", { rows: Array.from({ length: 201 }, () => rows[0]) });
       assertEquals(tooMany.status, 400);
+      // 학부 없는 참가 확정자·없는 학부는 오류
+      const noDiv = await adminCall(editor.aal2!, "participants.importPreview", { rows: [
+        { ...rows[0], application_ref: `T-${RUN}-8`, division: undefined },
+        { ...rows[0], application_ref: `T-${RUN}-9`, division: "공과대학" }] });
+      assertEquals((noDiv.json.result as { rows: { result: string }[] }).rows.map((r) => r.result), ["error", "error"]);
+      const divs = await adminCall(editor.aal2!, "divisions.list");
+      assertEquals((divs.json.result as { items: { code: string }[] }).items.map((d) => d.code), ["BME", "HPM", "BSM", "HES"]);
     });
 
     await t.step("공개 신청 조회: 토글·앞자리 0·동명이인·최소 응답·요청 제한", async () => {
@@ -302,6 +310,79 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       assertEquals(cancel.status, 200);
       const settings2 = await adminCall(editor.aal2!, "settings.get");
       assertEquals((settings2.json.result as { group_lookup_enabled: boolean }).group_lookup_enabled, false, "roster change closes announcement");
+    });
+
+    await t.step("학부별 조 편성: 학부 범위·다른 학부 거부·같은 조 번호·다른 학부 보존·발표 조건", async () => {
+      const more = [
+        { application_ref: `T-${RUN}-5`, name: "가상정책하나", phone_last4: "0505", department: "가상", division: "HPM", application_status: "confirmed" },
+        { application_ref: `T-${RUN}-6`, name: "가상정책둘", phone_last4: "0606", department: "가상", division: "HPM", application_status: "confirmed" },
+        { application_ref: `T-${RUN}-7`, name: "가상의공둘", phone_last4: "0707", department: "바이오의공학부", application_status: "confirmed" },
+      ];
+      assertEquals((await adminCall(editor.aal2!, "participants.importCommit", { rows: more })).status, 200);
+      type Div = { code: string; confirmed: number; assigned: number; unassigned: number; revision: number; applied_at: string | null; groups: { group_code: string; count: number }[] };
+      const summary = async () => (await adminCall(editor.aal2!, "groups.summary")).json.result as { complete: boolean; settings: { group_revision: number; group_lookup_enabled: boolean }; divisions: Div[] };
+      const d = (s: { divisions: Div[] }, c: string) => s.divisions.find((x) => x.code === c)!;
+      let s = await summary();
+      assertEquals(s.divisions.map((x) => x.code), ["BME", "HPM", "BSM", "HES"]);
+      assertEquals([d(s, "BME").confirmed, d(s, "HPM").confirmed, d(s, "BSM").confirmed], [2, 2, 0]);
+      assertEquals(s.complete, false);
+
+      const hpm = [
+        { application_ref: more[0].application_ref, group_code: "1", group_name: "1조" },
+        { application_ref: more[1].application_ref, group_code: "2", group_name: "2조" },
+      ];
+      // 다른 학부 참가자 섞기 → 미리보기 오류, 반영 400
+      const mixed = [...hpm, { application_ref: rows[0].application_ref, group_code: "1", group_name: "1조" }];
+      const pv = (await adminCall(editor.aal2!, "groups.importPreview", { division: "HPM", rows: mixed })).json.result as { errors: { row: number; errors: string[] }[]; division_revision: number; confirmed_total: number };
+      assertEquals(pv.confirmed_total, 2);
+      assertEquals(pv.errors.map((e) => e.row), [3]);
+      assert(pv.errors[0].errors.some((e) => e.startsWith("다른 학부 참가자")));
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { division: "HPM", rows: mixed, expected_revision: pv.division_revision, confirm_replace_all: true })).status, 400);
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { division: "HPM", rows: [hpm[0]], expected_revision: pv.division_revision, confirm_replace_all: true })).status, 400, "missing member");
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { division: "XX1", rows: hpm, expected_revision: 0, confirm_replace_all: true })).status, 400, "bad division code");
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { division: "HPM", rows: hpm, expected_revision: pv.division_revision + 1, confirm_replace_all: true })).status, 409, "stale");
+      const ap1 = await adminCall(editor.aal2!, "groups.applyBatch", { division: "HPM", rows: hpm, expected_revision: pv.division_revision, confirm_replace_all: true });
+      assertEquals(ap1.status, 200);
+      assertEquals((ap1.json.result as { complete: boolean }).complete, false, "BME still pending");
+
+      const bmePv = (await adminCall(editor.aal2!, "groups.importPreview", { division: "BME", rows: [] as unknown[] }));
+      assertEquals(bmePv.status, 400, "empty rows rejected");
+      const bme = [
+        { application_ref: rows[0].application_ref, group_code: "1", group_name: "1조", division: "바이오의공학부" },
+        { application_ref: more[2].application_ref, group_code: "1", group_name: "1조", division: "BME" },
+      ];
+      const bmeRev = d(await summary(), "BME").revision;
+      const ap2 = await adminCall(editor.aal2!, "groups.applyBatch", { division: "BME", rows: bme, expected_revision: bmeRev, confirm_replace_all: true });
+      assertEquals(ap2.status, 200);
+      assertEquals((ap2.json.result as { complete: boolean }).complete, true);
+      s = await summary();
+      assertEquals(d(s, "BME").groups.map((g) => `${g.group_code}:${g.count}`), ["1:2"]);
+      assertEquals(d(s, "HPM").groups.map((g) => `${g.group_code}:${g.count}`), ["1:1", "2:1"], "same group number 1 in two divisions");
+
+      // HPM 다시 반영해도 BME 배정은 그대로
+      const hpm2 = [{ ...hpm[0], group_code: "2", group_name: "2조" }, { ...hpm[1], group_code: "1", group_name: "1조" }];
+      assertEquals((await adminCall(editor.aal2!, "groups.applyBatch", { division: "HPM", rows: hpm2, expected_revision: d(s, "HPM").revision, confirm_replace_all: true })).status, 200);
+      const listB = await adminCall(editor.aal2!, "participants.list", { division: "BME", status: "confirmed" });
+      const itemsB = (listB.json.result as { items: { division_code: string; saeteo_groups: { group_code: string } | null }[] }).items;
+      assertEquals(itemsB.map((x) => `${x.division_code}:${x.saeteo_groups?.group_code}`), ["BME:1", "BME:1"], "BME untouched");
+
+      // 양식: owner 전용, 학부 필터
+      assertEquals((await adminCall(editor.aal2!, "participants.assignmentTemplate", { division: "HPM" })).status, 403);
+      const tm = (await adminCall(owner.aal2!, "participants.assignmentTemplate", { division: "HPM" })).json.result as { rows: { division_code: string }[] };
+      assertEquals(tm.rows.map((r) => r.division_code), ["HPM", "HPM"]);
+
+      // 최종 발표 → 공개 조회는 조명만(학부 없음)
+      s = await summary();
+      assertEquals(s.complete, true);
+      assertEquals((await adminCall(owner.aal2!, "groups.publishAll", { expected_revision: s.settings.group_revision })).status, 200);
+      const look = await call("participant-lookup", { mode: "group", name: "가상정책하나", phone: "0505", captcha_token: CAPTCHA });
+      assertEquals(look.json, { ok: true, items: [["조", "2조"]] });
+      // 한 학부 명단 변경 → 그 학부만 무효, 발표 닫힘
+      const pl = (await adminCall(editor.aal2!, "participants.list", { q: more[2].application_ref, field: "application_ref" })).json.result as { items: { id: string; row_version: number }[] };
+      assertEquals((await adminCall(editor.aal2!, "participants.cancel", { id: pl.items[0].id, expected_row_version: pl.items[0].row_version })).status, 200);
+      s = await summary();
+      assertEquals([d(s, "BME").applied_at === null, d(s, "HPM").applied_at !== null, s.settings.group_lookup_enabled], [true, true, false]);
+      assertEquals(d(s, "HPM").assigned, 2, "HPM assignments kept");
     });
 
     await t.step("익명 문의: 접수 토글·접수번호 1회·답변 확인·마감 후 확인", async () => {

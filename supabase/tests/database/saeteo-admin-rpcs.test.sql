@@ -70,7 +70,7 @@ select throws_ok($q$select public.saeteo_admin_save_public_qa('20000000-0000-400
 
 -- 명단: 개별 저장/앞자리 0/NFC 정규화/동명이인 허용
 select lives_ok($q$select public.saeteo_admin_save_participant('20000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001',null,
-  '{"application_ref":"RPC-001","name":" 테스트하나 ","phone_last4":"0042","department":"테스트학과","application_status":"confirmed"}'::jsonb)$q$,'create participant');
+  '{"application_ref":"RPC-001","name":" 테스트하나 ","phone_last4":"0042","department":"바이오의공학부","application_status":"confirmed"}'::jsonb)$q$,'create participant');
 select is((select name||'/'||phone_last4 from public.saeteo_participants where application_ref='RPC-001'),'테스트하나/0042','name trimmed and leading zero kept');
 select throws_ok($q$select public.saeteo_admin_save_participant('20000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000009',null,
   '{"application_ref":"RPC-009","name":"x","phone_last4":"42","department":"d","application_status":"pending"}'::jsonb)$q$,
@@ -81,8 +81,8 @@ select throws_ok($q$select public.saeteo_admin_save_participant('20000000-0000-4
 
 -- CSV 미리보기/등록
 select is(jsonb_path_query_array(public.saeteo_admin_preview_participants('20000000-0000-4000-8000-000000000002',$j$[
-  {"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"테스트학과","application_status":"confirmed"},
-  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"테스트학과","application_status":"confirmed"},
+  {"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"바이오의공학부","application_status":"confirmed"},
+  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"바이오의공학부","application_status":"confirmed"},
   {"application_ref":"RPC-003","name":"테스트하나","phone_last4":"0042","department":"다른학과","application_status":"pending"},
   {"application_ref":"RPC-004","name":"테스트넷","phone_last4":"12","department":"테스트학과","application_status":"pending"},
   {"application_ref":"RPC-005","name":"테스트다섯","phone_last4":"5555","department":"테스트학과","application_status":""}
@@ -91,19 +91,19 @@ select is(public.saeteo_admin_preview_participants('20000000-0000-4000-8000-0000
   {"application_ref":"RPC-003","name":"테스트하나","phone_last4":"0042","department":"다른학과","application_status":"pending"}
 ]$j$::jsonb)->0->>'warning','같은 이름+뒷자리 존재(동명이인 가능, 자동 병합 안 함)','same name+suffix warns, not merged');
 select throws_ok($q$select public.saeteo_admin_import_participants('20000000-0000-4000-8000-000000000002',$j$[
-  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"테스트학과","application_status":"confirmed"},
+  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"바이오의공학부","application_status":"confirmed"},
   {"application_ref":"RPC-004","name":"테스트넷","phone_last4":"12","department":"테스트학과","application_status":"pending"}
 ]$j$::jsonb)$q$,'P0001','invalid import: fix error rows first','import with an error row rejected');
 select is((select count(*) from public.saeteo_participants where application_ref='RPC-002'),0::bigint,'rejected import wrote nothing');
 select throws_ok($q$select public.saeteo_admin_import_participants('20000000-0000-4000-8000-000000000002',$j$[
-  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"테스트학과","application_status":"confirmed"},
-  {"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"바뀐학과","application_status":"confirmed","expected_row_version":99}
+  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"바이오의공학부","application_status":"confirmed"},
+  {"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"바이오의공학부","application_status":"confirmed","division":"BME","expected_row_version":99}
 ]$j$::jsonb)$q$,'P0001','conflict: row 2 changed since preview','stale existing row rejects whole import');
 select is((select count(*) from public.saeteo_participants where application_ref='RPC-002'),0::bigint,'stale import rolled back fully');
 select is(public.saeteo_admin_import_participants('20000000-0000-4000-8000-000000000002',$j$[
-  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"테스트학과","application_status":"confirmed"},
+  {"application_ref":"RPC-002","name":"테스트둘","phone_last4":"0007","department":"바이오의공학부","application_status":"confirmed"},
   {"application_ref":"RPC-003","name":"테스트하나","phone_last4":"0042","department":"다른학과","application_status":"pending"},
-  {"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"테스트학과","application_status":"confirmed","expected_row_version":0}
+  {"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"바이오의공학부","application_status":"confirmed","expected_row_version":0}
 ]$j$::jsonb),'{"created":2,"updated":0,"unchanged":1}'::jsonb,'valid import commits atomically');
 
 -- 조 편성 미리보기와 스냅샷 보호
@@ -111,7 +111,7 @@ select is(jsonb_array_length(public.saeteo_admin_preview_group_batch('20000000-0
   {"application_ref":"RPC-001","group_code":"G01","group_name":"1조"},
   {"application_ref":"RPC-003","group_code":"G01","group_name":"일조"},
   {"application_ref":"NOPE","group_code":"G02","group_name":""}
-]$j$::jsonb)->'errors'),3,'group preview flags pending/inconsistent name/unknown id/empty name');
+]$j$::jsonb)->'errors'),2,'group preview flags pending (no division) and unknown id/empty name; name consistency is per division');
 select is(public.saeteo_admin_preview_group_batch('20000000-0000-4000-8000-000000000002',
   '[{"application_ref":"RPC-001","group_code":"G01","group_name":"1조"}]'::jsonb)->'missing_confirmed_refs','["RPC-002"]'::jsonb,'missing confirmed refs listed');
 select lives_ok($q$select public.saeteo_apply_group_batch($j$[
@@ -123,7 +123,7 @@ select ok((select group_batch_applied_at is not null from public.saeteo_settings
 -- 이름/학과만 수정 → 스냅샷 유지. 상태 변경 → 무효화 + 조 해제.
 select lives_ok($q$select public.saeteo_admin_save_participant('20000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001',
   (select row_version from public.saeteo_participants where application_ref='RPC-001'),
-  '{"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"교정학과","application_status":"confirmed"}'::jsonb)$q$,'correct department');
+  '{"application_ref":"RPC-001","name":"테스트하나","phone_last4":"0042","department":"교정학과","application_status":"confirmed","division":"바이오의공학부"}'::jsonb)$q$,'correct department');
 select ok((select group_batch_applied_at is not null from public.saeteo_settings where id=1),'simple correction keeps group snapshot');
 select ok((select group_id is not null from public.saeteo_participants where application_ref='RPC-001'),'simple correction keeps group');
 select lives_ok($q$select public.saeteo_admin_save_participant('20000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001',

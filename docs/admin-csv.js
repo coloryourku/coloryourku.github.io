@@ -69,14 +69,15 @@ export function normStatus(raw) {
   return STATUS[s] ?? STATUS[s.toLowerCase()] ?? null;
 }
 
-export const PARTICIPANT_HEADER = ['application_ref', 'name', 'phone_last4', 'department', 'application_status'];
+export const PARTICIPANT_HEADER = ['application_ref', 'name', 'phone_last4', 'department', 'division', 'application_status'];
 export const GROUP_HEADER = ['application_ref', 'group_code', 'group_name'];
 const ALIASES = {
   application_ref: ['application_ref', '신청id', '신청 id', '신청번호', '응답id', 'id'],
   name: ['name', '이름', '성명'],
   phone_last4: ['phone_last4', '전화번호 뒷자리', '뒷자리', '전화번호뒷자리'],
   phone_full: ['phone', '전화번호', '연락처', '휴대폰', '휴대전화'],
-  department: ['department', '학과', '학부', '학부/학과', '소속'],
+  department: ['department', '학과', '전공', '학부/학과', '소속', '학부'],
+  division: ['division', 'division_code', '학부', '학부명', '소속 학부', '소속학부'],
   application_status: ['application_status', '신청 상태', '상태', 'status'],
   group_code: ['group_code', '조 코드', '조코드'],
   group_name: ['group_name', '조명', '조 이름', '조'],
@@ -85,10 +86,12 @@ const ALIASES = {
 export function guessMapping(header, fields) {
   const low = header.map(h => h.trim().toLowerCase());
   const m = {};
+  // 별칭 순서가 우선순위('학과'가 있으면 학과 열을 department로, '학부' 열은 division으로)
   for (const f of fields) {
-    const idx = low.findIndex(h => (ALIASES[f] || [f]).includes(h));
-    m[f] = idx;
+    m[f] = -1;
+    for (const a of ALIASES[f] || [f]) { const i = low.indexOf(a); if (i >= 0) { m[f] = i; break; } }
   }
+  // 학부 열만 있으면 학과·학부 모두 그 열을 쓴다(학부 이름이 곧 소속인 경우).
   return m;
 }
 
@@ -108,18 +111,27 @@ export function participantRows(parsed, mapping, useFullPhone) {
     if (!dept) errs.push('학과 없음');
     const st = normStatus(get('application_status'));
     if (!st) errs.push('신청 상태 없음/오류(pending·confirmed·cancelled 또는 접수·참가 확정·취소로 명시)');
-    out.push({ application_ref: ref, name, phone_last4: ph.value ?? '', department: dept, application_status: st ?? '' });
+    const row = { application_ref: ref, name, phone_last4: ph.value ?? '', department: dept, application_status: st ?? '' };
+    // 학부 열을 지정했을 때만 보낸다(비어 있으면 서버가 학과 글자로 판단). 학부 확인은 서버가 한다.
+    if (mapping.division >= 0) row.division = get('division').trim().normalize('NFC');
+    out.push(row);
     issues.push(errs);
   });
   return { rows: out, issues };
 }
 
+export const GROUP_TEMPLATE_HEADER = ['application_ref', 'name', 'department', 'division', 'group_code', 'group_name'];
 export function groupRows(parsed, mapping) {
-  return parsed.rows.map(r => ({
-    application_ref: (r[mapping.application_ref] ?? '').trim(),
-    group_code: (r[mapping.group_code] ?? '').trim(),
-    group_name: (r[mapping.group_name] ?? '').trim(),
-  }));
+  return parsed.rows.map(r => {
+    const row = {
+      application_ref: (r[mapping.application_ref] ?? '').trim(),
+      group_code: (r[mapping.group_code] ?? '').trim(),
+      group_name: (r[mapping.group_name] ?? '').trim(),
+    };
+    // 학부 열이 있으면 함께 보내 서버가 신청 명단의 학부와 같은지 확인한다(다른 학부 오배정 방지).
+    if (mapping.division >= 0) row.division = (r[mapping.division] ?? '').trim().normalize('NFC');
+    return row;
+  });
 }
 
 export function download(filename, text) {

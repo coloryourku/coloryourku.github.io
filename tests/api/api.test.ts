@@ -246,6 +246,15 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       const miss = await call("participant-lookup", { mode: "lookup", name: "없는가상인", phone: "2222", captcha_token: CAPTCHA });
       assertEquals(dup.status, miss.status);
       assertEquals(dup.json, miss.json, "duplicate and missing identical");
+      // SQL injection 문자열: 값으로만 비교되어 '찾지 못함'과 똑같이 거부(오류·데이터 노출 없음)
+      // (따옴표·세미콜론 등은 이름 형식 검사에서 먼저 막히거나, 통과해도 값으로만 비교된다)
+      for (const [name, phone] of [["' OR '1'='1' --", "1111"], ["가상학생'); drop table saeteo_participants; --", "0007"]]) {
+        const inj = await call("participant-lookup", { mode: "lookup", name, phone, captcha_token: CAPTCHA });
+        assert(JSON.stringify(inj.json) === JSON.stringify(miss.json) || (inj.status === 400 && inj.json.error === "invalid_input"), name);
+        assertEquals(inj.json.items, undefined);
+      }
+      assertEquals((await call("participant-lookup", { mode: "lookup", name: "가상학생", phone: "0007' OR '1'='1", captcha_token: CAPTCHA })).status, 400);
+      assertEquals((await svc.from("saeteo_participants").select("id", { count: "exact", head: true })).error, null, "table intact");
       assertEquals(dup.json.ok, false);
       const cancelled = await call("participant-lookup", { mode: "lookup", name: "가상취소", phone: "4444", captcha_token: CAPTCHA });
       assertEquals(cancelled.json, { ok: true, items: [["신청 상태", "취소"]] });
@@ -642,6 +651,16 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       for (const s of ["0301", "0302", "RS-", "example.invalid", "가상학과", "가상조원4", "가상B조"]) assert(!txt.includes(s), `명단 응답에 ${s} 없음`);
       // 같은 번호 재사용 불가
       assertEquals((await call("participant-roster", { action: "verify", email: em("2"), code: code2 })).json.ok, false);
+      // 참가자 세션으로 관리자 API·DB 직접 접근 불가(명단 함수만 서버를 거쳐 호출)
+      assert([401, 403].includes((await adminCall(session, "dashboard.get")).status), "participant session is not admin");
+      assert([401, 403].includes((await adminCall(session, "participants.list", {})).status));
+      const asP = createClient(API, PUB, { ...opts, global: { headers: { Authorization: `Bearer ${session}` } } });
+      assert((await asP.from("saeteo_participants").select("name")).error, "participant JWT cannot read roster table");
+      assert((await asP.rpc("saeteo_group_roster", { p_email_hash: "0".repeat(64) })).error, "participant JWT cannot call roster RPC");
+      assert((await asP.from("saeteo_settings").update({ group_roster_enabled: true }).eq("id", 1).select()).data?.length !== 1, "no settings write");
+      // SQL injection 문자열도 같은 일반 응답
+      const injMail = await start("2", "0302", "a'--@example.invalid");
+      assert(JSON.stringify(injMail.json) === JSON.stringify(right.json) || (injMail.status === 400 && injMail.json.error === "invalid_input"));
 
       // 세션: 다시 보기 / 위조·운영진 토큰 거부
       assertEquals((await call("participant-roster", { action: "roster", session })).json.member_count, 3);

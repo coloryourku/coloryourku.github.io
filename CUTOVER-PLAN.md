@@ -7,6 +7,9 @@
 - Supabase 프로젝트 1개(`coloryourku-production`)를 테스트와 운영에 함께 쓴다(별도 staging 없음).
 - `docs/config.js`: `localhost` → 이 프로젝트(staging 프로필), `coloryourku.github.io` → **비어 있음**(정식 사이트는 아직 "준비 중").
 - Edge Functions 4개 배포됨. 공개 토글 3개 OFF.
+- 2026-12-24 추가(로컬 커밋, **운영 미적용**): migration `20261224000000`(학부별 조 편성), `20261224000100`(명단 보호·Google Forms), `20261224000200`(조원 명단·이메일 인증) + 함수 `participant-roster` 신규, `saeteo-admin`·`participant-lookup` 갱신.
+  - 운영 DB와 같은 기본 권한(테이블 자동 권한 없음)을 로컬에서 재현해 기존 데이터가 있는 상태에서 3개 migration 업그레이드·API·pgTAP 검증 완료(2026-12-24).
+  - 운영 DB 스키마와 로컬(000100 시점) 스키마 비교: 차이는 플랫폼 기본 권한뿐(drift 없음).
 - 테스트 기간 설정: Auth Site URL `http://localhost:8080/admin.html`, CORS·Turnstile에 `localhost` 포함.
 
 ## 1. 테스트 데이터·계정 정리
@@ -21,14 +24,31 @@
 
 정리 직후 확인: 참가자·조·문의 0건(또는 실제 데이터만), 토글 OFF, 테스트 계정 비활성.
 
+### 1-1. 추가 migration 적용 절차 (각 단계 승인 후)
+1. 백업: `supabase db dump --linked --schema public -f <저장소 밖 폴더>/schema-YYYYMMDD.sql` + `--data-only` 덤프(저장소 밖, 암호화 저장소, 적용 확인 후 삭제). Git·채팅에 올리지 않는다.
+2. `supabase migration list --linked`로 대상(`coloryourku-production`)과 미적용 3개 확인 → `supabase db push --linked`(reset 금지).
+3. 함수 배포: `saeteo-admin`, `participant-lookup`, `participant-roster`(Verify JWT OFF). secret `EMAIL_HMAC_KEY` 먼저 등록.
+4. 확인: 관리 페이지 대시보드·학부별 현황, 공개 토글 OFF 유지, 작업 이력.
+5. 문제 시: 공개 토글 OFF → 프론트는 `git revert`, DB는 forward fix migration(새 칸은 추가만 했으므로 이전 프론트와도 호환).
+
+### 1-2. 추가 기능 테스트 데이터 정리
+| 대상 | 정리 방법 |
+|---|---|
+| 학부별 조 편성 상태(`saeteo_division_group_state`) | 테스트 참가자·조 삭제 후 각 학부 "유효한 조 편성 없음" 확인(행 자체는 학부당 1개라 유지) |
+| Google Forms 연결(`saeteo_google_form_config`) | 테스트 폼이었다면 관리 페이지 "연결 해제" 후 실제 폼으로 다시 연결 |
+| 조원 인증용 Auth 계정(`app_metadata.saeteo_participant=true`) | 테스트 이메일 계정만 대시보드 Authentication에서 확인 후 **별도 승인** 받아 삭제(운영진 계정 건드리지 않음) |
+| 이메일 해시·동의 값 | 테스트 참가자 삭제 시 함께 삭제됨 |
+| 조원 명단 공개 스위치 | OFF 확인 |
+
 ## 2. 운영용 설정 (오픈 직전, 순서대로)
 1. Cloudflare Turnstile 위젯 hostname에서 `localhost` 제거(`coloryourku.github.io`만).
 2. Edge Function secrets: `ALLOWED_ORIGINS=https://coloryourku.github.io`, `TURNSTILE_ALLOWED_HOSTNAMES=coloryourku.github.io`. HMAC 키는 유지(바꾸면 기존 문의 접수번호로 답변 확인 불가).
 3. Auth URL: Site URL `https://coloryourku.github.io/admin.html`, Redirect URLs에서 `localhost` 제거. 초대·재설정 메일 링크가 운영 주소로 오는지 확인.
-4. 메일: Supabase 기본 메일 서버는 시간당 약 2통(초대·재설정 합산), 같은 주소 60초 간격 제한. 운영진을 여러 명 초대하려면 사용자 지정 SMTP가 필요할 수 있음(**외부 서비스 가입은 별도 승인, 유료 가입 금지**).
+4. 메일: **Gmail SMTP 사용 승인됨(무료, 2026-12-24)**. 행사용 Gmail 앱 비밀번호를 대시보드 SMTP에만 입력(README "같은 조 조원 보기" 절). 메일 발송 한도 상향, OTP 600초·6자리, Magic Link 템플릿을 `supabase/templates/participant_otp.html`로. 공개 가입은 OFF 유지. **유료 서비스 가입 금지.**
 5. `docs/config.js` production 프로필에 공개값 3개(Project URL, publishable key, Turnstile site key) 입력하는 PR. 같은 PR에서 staging 프로필 값을 비운다(localhost 테스트 종료).
 6. `docs/admin.html` CSP의 `http://127.0.0.1:54321`(로컬 개발용)은 남겨도 운영에 영향 없음. 제거하면 로컬 개발 시 관리 페이지가 막히므로 유지하고 기록만 남긴다.
-7. GitHub: branch protection(main, 필수 체크 `frontend-preflight`·`local-db-regression`), secret scanning·push protection, Pages `main:/docs`.
+7. GitHub: branch protection(main, 필수 체크 `frontend-preflight`·`local-db-regression`), secret scanning·push protection, Pages `main:/docs`. (2026-12-24 확인: main **보호 미설정** — 병합 전에 설정 권장)
+8. 운영진 사용법: `ADMIN-MANUAL.md`.
 
 ## 3. 오픈 순서와 확인
 1. 위 2번 설정 → PR #1(+ config PR) 리뷰·CI 통과 → **승인 후** main 병합 → Pages 반영.

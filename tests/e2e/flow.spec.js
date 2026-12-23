@@ -392,6 +392,29 @@ test('익명 질문 → 접수번호 1회 표시 → 운영진 답변 → 접수
   await site.screenshot({ path: 'test-results/flow-qna.png', fullPage: true });
 });
 
+test('XSS: 공지·요약에 넣은 HTML/스크립트는 관리자·참가자 화면 모두 글자로만 표시', async () => {
+  const X = `<img src=x onerror="window.__xss=1"><script>window.__xss=1</script><svg onload="window.__xss=1">`;
+  await admin.getByRole('button', { name: '공지', exact: true }).click();
+  await admin.getByRole('button', { name: '새 공지' }).click();
+  await admin.getByLabel('제목').fill('XSS ' + X);
+  await admin.getByLabel('본문').fill('본문 ' + X + ' javascript:alert(1)');
+  await admin.getByLabel('홈 요약(안내 페이지 맨 위에 보이는 한 줄)').fill('요약 ' + X);
+  await admin.getByLabel('안내 페이지에 노출').check();
+  await admin.getByLabel('공개 상태').selectOption('now');
+  await admin.getByRole('button', { name: '등록' }).click();
+  await expect(toast()).toContainText('저장했습니다');
+  await expect(admin.locator('table')).toContainText('XSS <img src=x');
+  await site.goto('about:blank'); await site.goto('/#home');
+  await expect(site.locator('#home-notices')).toContainText('요약 <img src=x');
+  await site.goto('about:blank'); await site.goto('/#faq');
+  await expect(site.locator('#faq')).toContainText('XSS <img src=x');
+  await site.waitForTimeout(500);
+  for (const pg of [admin, site]) {
+    expect(await pg.evaluate(() => window.__xss)).toBeUndefined();
+    expect(await pg.locator('main img[src="x"], main svg[onload], #faq img[src="x"]').count()).toBe(0);
+  }
+});
+
 test('명단 상태 변경 시 조 발표 자동 종료, 작업 이력에 개인정보 없음', async () => {
   await admin.getByRole('button', { name: '신청 명단' }).click();
   const row = admin.locator('tr', { hasText: 'E2E-002' });

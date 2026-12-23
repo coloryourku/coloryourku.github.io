@@ -81,18 +81,22 @@ test('공개 설정 열기 + 공지 발행 → 참가자 화면 반영', async (
 test('신청 명단 CSV: 오류 행 차단 → 수정본 일괄 등록', async () => {
   await admin.getByRole('button', { name: '신청 명단' }).click();
   await admin.getByRole('button', { name: 'Excel·CSV 가져오기' }).click();
+  // 이전 형식 파일(학부·학과 두 열)도 그대로 읽는다: 값이 있는 쪽을 소속 학부로, 둘이 다르면 오류
   const header = '신청 ID,이름,전화번호,학부,학과,상태\n';
   await admin.getByLabel('Excel 또는 CSV 파일').setInputFiles(csv('bad.csv', header +
-    'E2E-001,가상학생,010-0000-0007,바이오의공학부,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,,다른가상학과,접수\nE2E-004,가상오류,12,,가상학과,\nE2E-005,가상무학부,010-5555-5555,,가상학과,참가 확정\n'));
+    'E2E-001,가상학생,010-0000-0007,바이오의공학부,바이오의공학부,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,,confirmed\nE2E-003,가상동명,010-2222-1111,,바이오시스템의과학부,접수\nE2E-004,가상오류,12,,,\nE2E-005,가상불일치,010-5555-5555,바이오의공학부,보건환경융합과학부,참가 확정\n'));
   await admin.getByRole('button', { name: '파일 읽기' }).click();
   await admin.getByRole('button', { name: '미리보기(검증)' }).click();
   await expect(admin.locator('.pv')).toContainText('오류 2행');
-  await expect(admin.locator('.pv')).toContainText('참가 확정자는 학부가 필요합니다');
+  await expect(admin.locator('.pv')).toContainText('학부(바이오의공학부)와 학과(보건환경융합과학부) 값이 다릅니다');
+  await expect(admin.locator('.pv')).toContainText('소속 학부 없음');
+  await expect(admin.locator('.pv thead')).toContainText('소속 학부');
+  await expect(admin.locator('.pv thead')).not.toContainText('학과');
   await expect(admin.locator('.pv')).toContainText('같은 이름+뒷자리가 파일 안에 또 있습니다');
   await expect(admin.getByRole('button', { name: '선택한 행 저장' })).toBeDisabled();
 
   await admin.getByLabel('Excel 또는 CSV 파일').setInputFiles(csv('good.csv', header +
-    'E2E-001,가상학생,010-0000-0007,바이오의공학부,가상학과,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,가상학과,confirmed\nE2E-003,가상동명,010-2222-1111,,다른가상학과,접수\n'));
+    'E2E-001,가상학생,010-0000-0007,바이오의공학부,바이오의공학부,참가 확정\nE2E-002,가상동명,010-1111-1111,보건정책관리학부,,confirmed\nE2E-003,가상동명,010-2222-1111,,바이오시스템의과학부,접수\n'));
   await admin.getByRole('button', { name: '파일 읽기' }).click();
   await admin.getByRole('button', { name: '미리보기(검증)' }).click();
   await expect(admin.locator('.pv')).toContainText('오류 없음');
@@ -104,7 +108,47 @@ test('신청 명단 CSV: 오류 행 차단 → 수정본 일괄 등록', async (
   await expect(admin.locator('tr', { hasText: 'E2E-003' })).toBeVisible();
   await expect(admin.locator('tr', { hasText: 'E2E-001' })).toContainText('0007');
   await expect(admin.locator('tr', { hasText: 'E2E-002' })).toContainText('보건정책관리학부');
-  await expect(admin.locator('tr', { hasText: 'E2E-003' })).toContainText('학부 미지정');
+  await expect(admin.locator('tr', { hasText: 'E2E-003' })).toContainText('바이오시스템의과학부');
+  // 명단 표는 소속 학부만(학과 열 없음), 검색 항목에도 학과 없음
+  const head = admin.locator('section.card table thead').filter({ hasText: '신청 ID' }).first();
+  await expect(head).toContainText('소속 학부');
+  await expect(head).not.toContainText('학과');
+  await expect(admin.getByLabel('검색 항목').locator('option')).toHaveText(['이름', '신청 ID', '뒷자리']);
+  await expect(admin.getByRole('combobox', { name: '소속 학부', exact: true }).first().locator('option')).toHaveText(['전체 소속 학부', '바이오의공학부', '보건정책관리학부', '바이오시스템의과학부', '보건환경융합과학부', '소속 학부 미지정']);
+  // 개별 등록·수정: 소속 학부 하나(학과 입력 없음), 필터로 학부별 조회
+  await admin.getByRole('button', { name: '참가자 추가' }).click();
+  const ed = admin.locator('section.card').filter({ has: admin.getByRole('heading', { name: '참가자 추가' }) });
+  await expect(ed.getByRole('combobox', { name: '소속 학부' })).toBeVisible();
+  await expect(ed.getByText('학과', { exact: true })).toHaveCount(0);
+  await ed.getByLabel('이름', { exact: true }).fill('가상수정');
+  await ed.getByLabel('전화번호 뒷자리 4개').fill('0909');
+  await ed.getByRole('button', { name: '추가' }).click();
+  await expect(toast()).toContainText('소속 학부를 선택해 주세요');
+  await ed.getByRole('combobox', { name: '소속 학부' }).selectOption({ label: '보건환경융합과학부' });
+  await ed.getByLabel('신청 ID', { exact: true }).fill('E2E-ED1');
+  await ed.getByRole('button', { name: '추가' }).click();
+  await expect(toast()).toContainText('저장했습니다');
+  await admin.getByRole('combobox', { name: '소속 학부', exact: true }).first().selectOption({ label: '보건환경융합과학부' });
+  await admin.getByRole('button', { name: '검색' }).click();
+  await expect(admin.locator('tr', { hasText: 'E2E-ED1' })).toContainText('보건환경융합과학부');
+  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toHaveCount(0);
+  // 수정: 소속 학부 변경
+  await admin.locator('tr', { hasText: 'E2E-ED1' }).getByRole('button', { name: '수정' }).click();
+  await admin.locator('section.card').filter({ has: admin.getByRole('heading', { name: '참가자 수정' }) }).getByRole('combobox', { name: '소속 학부' }).selectOption({ label: '바이오시스템의과학부' });
+  let asked = '';
+  admin.once('dialog', d => { asked = d.message(); }); // 수락은 전역 핸들러가 한다
+  await admin.locator('section.card').filter({ has: admin.getByRole('heading', { name: '참가자 수정' }) }).getByRole('button', { name: '저장', exact: true }).click();
+  await expect.poll(() => asked).toContain('소속 학부를 보건환경융합과학부 → 바이오시스템의과학부');
+  await expect(toast()).toContainText('저장했습니다');
+  await expect(admin.locator('section.card').filter({ has: admin.getByRole('heading', { name: '참가자 수정' }) })).toHaveCount(0);
+  await admin.getByRole('combobox', { name: '소속 학부', exact: true }).first().selectOption({ label: '바이오시스템의과학부' });
+  await admin.getByRole('button', { name: '검색' }).click();
+  await expect(admin.locator('tr', { hasText: 'E2E-ED1' })).toBeVisible();
+  // 정리: 다음 단계 집계에 영향 없게 취소 처리 후 필터 해제
+  await admin.locator('tr', { hasText: 'E2E-ED1' }).getByRole('button', { name: '취소 처리' }).click();
+  await expect(toast()).toContainText('취소 처리했습니다');
+  await admin.getByRole('combobox', { name: '소속 학부', exact: true }).first().selectOption({ label: '전체 소속 학부' });
+  await admin.getByRole('button', { name: '검색' }).click();
 });
 
 test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 차단 → 중복·확정자 보호 → 선택 행만 저장, 학부별 집계', async () => {
@@ -116,7 +160,7 @@ test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 �
   const buf = Buffer.concat(await (await dl.createReadStream()).toArray());
   expect(buf.subarray(0, 2).toString()).toBe('PK');
   await dl.delete();
-  const H = ['신청 ID(비우면 자동)', '학부', '이름', '전화번호 뒷자리', '학과', '신청 상태'];
+  const H = ['신청 ID(비우면 자동)', '소속 학부', '이름', '전화번호 뒷자리', '신청 상태'];
   const file = (name, rows) => ({ name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: xlsx(H, rows) });
   const upload = async f => {
     await admin.getByRole('button', { name: 'Excel·CSV 가져오기' }).click();
@@ -125,11 +169,11 @@ test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 �
     await admin.getByRole('button', { name: '미리보기(검증)' }).click();
   };
   const ok = [
-    ['', '보건환경융합과학부', '가상엑셀', '0420', '', '접수'],          // 신규(학과 비면 학부 이름)
-    ['E2E-001', '바이오의공학부', '가상학생', '0007', '가상학과', '접수'], // 이미 참가 확정 → 자동 반영 안 함
-    ['', '바이오의공학부', '가상학생', '0007', '', '접수'],              // 같은 이름+뒷자리 이미 있음 → 중복, 기본 제외
+    ['', '보건환경융합과학부', '가상엑셀', '0420', '접수'],        // 신규
+    ['E2E-001', '바이오의공학부', '가상학생', '0007', '접수'],     // 이미 참가 확정 → 자동 반영 안 함
+    ['', '바이오의공학부', '가상학생', '0007', '접수'],            // 같은 이름+뒷자리 이미 있음 → 중복, 기본 제외
   ];
-  await upload(file('bad.xlsx', [...ok, ['', '바이오의공학부', '가상숫자', 7, '', '접수']]));
+  await upload(file('bad.xlsx', [...ok, ['', '바이오의공학부', '가상숫자', 7, '접수']]));
   await expect(admin.locator('.pv')).toContainText('오류 1행');
   await expect(admin.locator('.pv')).toContainText('Excel 숫자 칸입니다');
   await expect(admin.getByRole('button', { name: '선택한 행 저장' })).toBeDisabled();
@@ -137,7 +181,7 @@ test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 �
   await upload(file('good.xlsx', ok));
   const pv = admin.locator('.pv');
   await expect(pv).toContainText('오류 없음');
-  await expect(pv).toContainText('참가 확정자의 상태·학부 변경 1행은 자동으로 반영하지 않습니다');
+  await expect(pv).toContainText('참가 확정자의 상태·소속 학부 변경 1행은 자동으로 반영하지 않습니다');
   await expect(pv.locator('tr', { hasText: 'E2E-001' })).toContainText('상태 참가 확정 → 접수');
   await expect(pv.getByLabel('E2E-001 저장 선택')).not.toBeChecked();
   await expect(pv.locator('tr', { hasText: '이미 명단에 있습니다' })).toHaveCount(1);
@@ -151,7 +195,7 @@ test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 �
   await admin.getByRole('button', { name: '보건환경융합과학부 접수 1명 보기' }).click();
   await expect(admin.locator('tr', { hasText: '가상엑셀' })).toBeVisible();
   await expect(admin.locator('tr', { hasText: 'E2E-001' })).toHaveCount(0);
-  await admin.getByRole('button', { name: '전체 전체 4명 보기' }).click();
+  await admin.getByRole('button', { name: '전체 전체 5명 보기' }).click(); // 4명 + 개별 등록 후 취소한 1명
   await expect(admin.locator('tr', { hasText: 'E2E-001' })).toBeVisible();
 });
 
@@ -231,11 +275,12 @@ test('학부별 조 편성: 학부 양식 → 학부별 반영(같은 조 번호
   const dl = await dlp;
   const text = (await (await dl.createReadStream()).toArray()).join('');
   const lines = text.replace(/^\ufeff/, '').trim().split(/\r?\n/);
-  expect(lines[0]).toBe('application_ref,name,department,division,group_code,group_name');
+  expect(lines[0]).toBe('application_ref,name,division,group_code,group_name'); // 소속 학부 하나(학과 열 없음)
   expect(lines.length).toBe(2);  // 이 학부 확정자 1명만
   expect(lines[1]).toContain('E2E-001');
   expect(lines[1]).toContain('바이오의공학부');
   await dl.delete();             // 개인정보 파일 즉시 삭제
+  // 이전 양식(학과 열 포함)으로 작성한 파일도 그대로 반영 가능(하위 호환). 학과 열은 서버로 보내지 않는다.
   const H = 'application_ref,name,department,division,group_code,group_name\n';
 
   // 다른 학부 참가자를 섞으면 미리보기 오류, 반영 버튼 비활성
@@ -286,6 +331,7 @@ test('참가자 조회: 신청 상태·조명만, 동명이인 거부 (Turnstile
   form = await lookup('group', '가상학생', '0007');
   // 기본 조회: 학부·조·조 번호·조원 수만(이름 없음). 조원 명단 공개 전이라 "같은 조 조원 보기" 없음
   await expect(site.locator('.p-group .res.result dd')).toHaveText(['바이오의공학부', '1조', '1', '1명'], { timeout: 30_000 });
+  await expect(site.locator('.p-group .res.result dt')).toHaveText(['소속 학부', '조', '조 번호', '조원 수']); // 관리자 화면과 같은 명칭
   await expect(site.locator('.p-group').getByRole('button', { name: '같은 조 조원 보기' })).toHaveCount(0);
   form = await lookup('group', '가상동명', '1111');
   // 동명이인(같은 이름·뒷자리 2명)은 '찾지 못함'과 같은 안내로 거부 — 결과 카드에 표시, 조 이름 없음
@@ -342,6 +388,7 @@ test('같은 조 조원 보기: 동의·이메일 등록(관리자) → owner �
   const roster = site.locator('.res.roster');
   await expect(roster.getByRole('heading', { name: '같은 조 조원' })).toBeVisible({ timeout: 30_000 });
   await expect(roster.locator('dd')).toHaveText(['바이오의공학부', '1조', '1', '1명']);
+  await expect(roster.locator('dt')).toHaveText(['소속 학부', '조', '조 번호', '조원 수']);
   await expect(roster.locator('ul.members li')).toHaveText(['가상학생 나']);
   await expect(roster).not.toContainText('0007');
   await expect(roster).not.toContainText(email);

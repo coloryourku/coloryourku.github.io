@@ -69,17 +69,46 @@ export function normStatus(raw) {
   return STATUS[s] ?? STATUS[s.toLowerCase()] ?? null;
 }
 
-export const PARTICIPANT_HEADER = ['application_ref', 'name', 'phone_last4', 'department', 'division', 'application_status'];
+export const PARTICIPANT_HEADER = ['application_ref', 'name', 'phone_last4', 'division', 'application_status'];
+/** 소속 학부(고정 4개). 코드는 DB saeteo_divisions와 같다. 학부·학과를 따로 받지 않고 이 하나로 통합한다. */
+export const DIVISIONS = Object.freeze([
+  { code: 'BME', name: '바이오의공학부' }, { code: 'HPM', name: '보건정책관리학부' },
+  { code: 'BSM', name: '바이오시스템의과학부' }, { code: 'HES', name: '보건환경융합과학부' }]);
+/** 소속 학부 글자(이름 또는 코드, 공백 무시) → 코드. 4개 중 하나가 아니면 null. DB saeteo_division_of와 같은 규칙. */
+export function divisionCode(v) {
+  const s = String(v ?? '').normalize('NFC').replace(/\s/g, '');
+  if (!s) return null;
+  const d = DIVISIONS.find(x => x.code === s.toUpperCase() || x.name === s);
+  return d ? d.code : null;
+}
+export const divisionName = code => (DIVISIONS.find(d => d.code === code) || {}).name || '';
+/**
+ * 소속 학부 하나로 통합. division(소속 학부·학부·소속 열)과 department(학과 열, 이전 파일 호환)를 함께 본다.
+ * 둘 다 값이 있는데 가리키는 학부가 다르면(또는 학과 값이 4개 학부가 아니면) 덮어쓰지 않고 오류.
+ * 반환: { code, name, error }
+ */
+export function unifyDivision(divisionText, departmentText) {
+  const dv = String(divisionText ?? '').trim().normalize('NFC'), dp = String(departmentText ?? '').trim().normalize('NFC');
+  if (dv && dp && divisionCode(dv) !== divisionCode(dp)) {
+    return { code: null, name: '', error: `학부(${dv})와 학과(${dp}) 값이 다릅니다 — 소속 학부 하나로 맞춰 주세요` };
+  }
+  const v = dv || dp;
+  if (!v) return { code: null, name: '', error: '소속 학부 없음' };
+  const code = divisionCode(v);
+  if (!code) return { code: null, name: '', error: `소속 학부는 ${DIVISIONS.map(d => d.name).join('·')} 중 하나여야 합니다(입력: ${v})` };
+  return { code, name: divisionName(code), error: null };
+}
 /** Excel 신청 명단 양식 머리글(한글). guessMapping이 그대로 인식한다. */
-export const PARTICIPANT_XLSX_HEADER = ['신청 ID(비우면 자동)', '학부', '이름', '전화번호 뒷자리', '학과', '신청 상태', '이메일', '개인정보 활용 동의'];
+export const PARTICIPANT_XLSX_HEADER = ['신청 ID(비우면 자동)', '소속 학부', '이름', '전화번호 뒷자리', '신청 상태', '이메일', '개인정보 활용 동의'];
 export const GROUP_HEADER = ['application_ref', 'group_code', 'group_name'];
 const ALIASES = {
   application_ref: ['application_ref', '신청id', '신청 id', '신청번호', '응답id', 'id', '신청 id(비우면 자동)'],
   name: ['name', '이름', '성명', '이름(실명)'],
   phone_last4: ['phone_last4', '전화번호 뒷자리', '뒷자리', '전화번호뒷자리', '전화번호 뒷자리 4자리', '휴대폰 뒷자리'],
   phone_full: ['phone', '전화번호', '연락처', '휴대폰', '휴대전화'],
-  department: ['department', '학과', '전공', '학부/학과', '소속', '학부'],
-  division: ['division', 'division_code', '학부', '학부명', '소속 학부', '소속학부'],
+  // 소속 학부 하나로 통합: 소속 학부·학부·소속 열은 division, 학과 열은 department(이전 파일 호환, 값이 다르면 오류)
+  department: ['department', '학과', '전공', '학과명'],
+  division: ['division', 'division_code', '소속 학부', '소속학부', '학부', '학부명', '소속', '학부/학과'],
   application_status: ['application_status', '신청 상태', '상태', 'status'],
   email: ['email', 'e-mail', '이메일', '이메일 주소', '메일', '이메일 주소(인증용)'],
   consent: ['consent', '개인정보 활용 동의', '개인정보 수집 및 이용 동의', '개인정보 동의', '동의 여부'],
@@ -97,14 +126,13 @@ export function guessMapping(header, fields) {
   }
   // 구글 폼 질문 제목처럼 긴 머리글: 정확히 맞는 열이 없을 때만 포함 여부로 찾는다(한 열을 두 항목에 쓰지 않음).
   const used = new Set(Object.values(m).filter(i => i >= 0));
-  const contains = { name: ['이름', '성명'], phone_full: ['전화번호', '연락처', '휴대폰', '휴대전화', '핸드폰'], division: ['학부'],
+  const contains = { name: ['이름', '성명'], phone_full: ['전화번호', '연락처', '휴대폰', '휴대전화', '핸드폰'], division: ['소속 학부', '학부', '소속'], department: ['학과'],
     email: ['이메일', '메일'], consent: ['개인정보', '동의'] };
   for (const f of fields) {
     if (m[f] >= 0 || !contains[f]) continue;
     const i = low.findIndex((h, j) => !used.has(j) && contains[f].some(w => h.includes(w)) && !(f === 'phone_full' && h.includes('뒷자리')));
     if (i >= 0) { m[f] = i; used.add(i); }
   }
-  // 학부 열만 있으면 학과·학부 모두 그 열을 쓴다(학부 이름이 곧 소속인 경우).
   return m;
 }
 
@@ -121,9 +149,10 @@ export function newRef(prefix = 'XL') {
 }
 
 /**
- * 신청 명단 행 정규화. mapping: {application_ref,name,phone_last4|phone_full,department,division,application_status} → index
+ * 신청 명단 행 정규화. mapping: {application_ref,name,phone_last4|phone_full,division,department?,application_status} → index
  * opts(선택): { defaultStatus: 상태 열이 없을 때 쓸 상태, genRefs: 신청 ID가 빈 행의 ID 배열(미리 만든 값) }
- * - 학과 열이 없거나 비면 학부 이름을 학과로 쓴다.
+ * - 소속 학부 하나로 통합: 학부(소속 학부) 열과 학과 열 중 값이 있는 것을 쓰고, 둘 다 있고 다르면 오류(덮어쓰지 않음).
+ *   서버로는 division과 department 모두 같은 학부 이름을 보낸다(기존 DB 구조 그대로).
  * - Excel 숫자 셀(parsed.numeric)인 뒷자리 4자리 열은 앞자리 0이 이미 지워졌을 수 있어 4자리가 아니면 오류(추측 안 함).
  */
 export function participantRows(parsed, mapping, useFullPhone, opts = {}) {
@@ -140,14 +169,11 @@ export function participantRows(parsed, mapping, useFullPhone, opts = {}) {
     const ph = phoneLast4(useFullPhone ? get('phone_full') : get('phone_last4'), useFullPhone);
     if (ph.error) errs.push('전화번호: ' + ph.error + (parsed.numeric && parsed.numeric.has(`${i},${phoneCol}`) && !useFullPhone
       ? ' — Excel 숫자 칸입니다. 열 서식을 "텍스트"로 바꾸고 0007처럼 다시 입력해 주세요.' : ''));
-    const divText = mapping.division >= 0 ? get('division').trim().normalize('NFC') : '';
-    const dept = get('department').trim() || divText;
-    if (!dept) errs.push('학과(또는 학부) 없음');
+    const dv = unifyDivision(get('division'), get('department'));
+    if (dv.error) errs.push(dv.error);
     const st = mapping.application_status >= 0 ? normStatus(get('application_status')) : (opts.defaultStatus || null);
     if (!st) errs.push('신청 상태 없음/오류(pending·confirmed·cancelled 또는 접수·참가 확정·취소로 명시)');
-    const row = { application_ref: ref, name, phone_last4: ph.value ?? '', department: dept, application_status: st ?? '' };
-    // 학부 열을 지정했을 때만 보낸다(비어 있으면 서버가 학과 글자로 판단). 학부 확인은 서버가 한다.
-    if (mapping.division >= 0) row.division = divText;
+    const row = { application_ref: ref, name, phone_last4: ph.value ?? '', division: dv.name, department: dv.name, application_status: st ?? '' };
     // 개인정보 활용 동의 열이 있으면: 명시적 거부가 아닌 행은 모두 "조원에게 이름 공개 + 이메일 인증 사용".
     // 동의 열이 없으면 동의 정보·이메일을 보내지 않는다(기존 값 유지).
     if (mapping.consent >= 0) {
@@ -164,7 +190,7 @@ export function participantRows(parsed, mapping, useFullPhone, opts = {}) {
   return { rows: out, issues };
 }
 
-export const GROUP_TEMPLATE_HEADER = ['application_ref', 'name', 'department', 'division', 'group_code', 'group_name'];
+export const GROUP_TEMPLATE_HEADER = ['application_ref', 'name', 'division', 'group_code', 'group_name'];
 export function groupRows(parsed, mapping) {
   return parsed.rows.map(r => {
     const row = {

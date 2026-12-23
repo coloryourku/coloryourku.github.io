@@ -143,6 +143,23 @@ export async function listResponses(formId: string): Promise<FormResponse[]> {
   return out;
 }
 
+/** 소속 학부(고정 4개, DB saeteo_divisions와 같음). 학부·학과를 따로 받지 않고 하나로 통합한다. */
+const DIVISIONS = [["BME", "바이오의공학부"], ["HPM", "보건정책관리학부"], ["BSM", "바이오시스템의과학부"], ["HES", "보건환경융합과학부"]] as const;
+const divisionCode = (v: string) => {
+  const s = v.normalize("NFC").replace(/\s/g, "");
+  return s ? (DIVISIONS.find(([c, n]) => c === s.toUpperCase() || n === s)?.[0] ?? null) : null;
+};
+/** 학부 답과 학과 답(이전 폼 호환)을 소속 학부 하나로. 둘 다 있고 가리키는 학부가 다르면 덮어쓰지 않고 오류. */
+export function unifyDivision(divisionText: string, departmentText: string): { name: string; error: string | null } {
+  const dv = divisionText.trim().normalize("NFC"), dp = departmentText.trim().normalize("NFC");
+  if (dv && dp && divisionCode(dv) !== divisionCode(dp)) return { name: "", error: `학부(${dv})와 학과(${dp}) 값이 다릅니다 — 소속 학부 하나로 맞춰 주세요` };
+  const v = dv || dp;
+  if (!v) return { name: "", error: "소속 학부 없음" };
+  const code = divisionCode(v);
+  if (!code) return { name: v, error: `소속 학부는 ${DIVISIONS.map(([, n]) => n).join("·")} 중 하나여야 합니다(입력: ${v})` };
+  return { name: DIVISIONS.find(([c]) => c === code)![1], error: null };
+}
+
 export type FormMapping = { name?: string; phone?: string; division?: string; department?: string; email?: string; consent?: string };
 
 /**
@@ -163,8 +180,10 @@ export function responseToRow(r: FormResponse, m: FormMapping, phoneMode: "full"
     if (d.length >= 8) last4 = d.slice(-4); else issues.push("전화번호: 전체 번호가 아닙니다");
   } else if (/^[0-9]{4}$/.test(phoneRaw)) last4 = phoneRaw;
   else issues.push("전화번호: 숫자 4자리가 아닙니다");
-  const division = a(m.division).normalize("NFC");
-  const department = (a(m.department) || division).normalize("NFC");
+  // 소속 학부 하나로 통합: 학과 칸에도 같은 학부 이름을 저장한다(기존 DB 구조 그대로).
+  const u = unifyDivision(a(m.division), a(m.department));
+  if (u.error) issues.push(u.error);
+  const division = u.name, department = u.name;
   return {
     row: {
       application_ref: `GF-${r.responseId}`,

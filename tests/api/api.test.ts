@@ -6,6 +6,7 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.121.0";
 import * as OTPAuth from "npm:otpauth@9.6.0";
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1";
+import { responseToRow, unifyDivision } from "../../supabase/functions/_shared/google-forms.ts";
 
 const env: Record<string, string> = {};
 {
@@ -71,6 +72,25 @@ async function hs256(payload: Record<string, unknown>, secret: string) {
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${head}.${body}`)));
   return `${head}.${body}.${b64(sig)}`;
 }
+
+// Google Forms 응답 → 신청 명단 행(서버 코드, 순수 함수): 소속 학부 하나로 통합
+Deno.test("Google Forms 소속 학부 통합: 학부·학과 답이 다르면 오류, 같거나 하나만 있으면 학부 이름으로", () => {
+  const resp = (div: string, dept: string) => ({ responseId: "ACYDBNjUnit1", lastSubmittedTime: "2026-12-24T00:00:00Z",
+    answers: { "q-name": "가상폼", "q-phone": "0001", "q-div": div, "q-dept": dept } as Record<string, string> });
+  const m = { name: "q-name", phone: "q-phone", division: "q-div", department: "q-dept" };
+  const ok = responseToRow(resp("보건정책관리학부", "보건정책 관리학부"), m, "last4");
+  assertEquals([ok.row.division, ok.row.department, ok.issues], ["보건정책관리학부", "보건정책관리학부", []]);
+  const only = responseToRow(resp("", "HES"), m, "last4");
+  assertEquals([only.row.division, only.row.department, only.issues], ["보건환경융합과학부", "보건환경융합과학부", []]);
+  const diff = responseToRow(resp("바이오의공학부", "보건환경융합과학부"), m, "last4");
+  assertEquals(diff.issues.length, 1);
+  assertMatch(diff.issues[0], /값이 다릅니다/);
+  const legacy = responseToRow(resp("바이오의공학부", "가상학과"), m, "last4");
+  assertMatch(legacy.issues[0], /값이 다릅니다/);
+  assertMatch(responseToRow(resp("간호학부", ""), m, "last4").issues[0], /중 하나/);
+  assertMatch(responseToRow(resp("", ""), m, "last4").issues[0], /소속 학부 없음/);
+  assertEquals(unifyDivision("바이오시스템의과학부", "").name, "바이오시스템의과학부");
+});
 
 if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
   Deno.test("CAPTCHA 실패 secret: 공개 조회/문의 거부(fail closed)", async () => {

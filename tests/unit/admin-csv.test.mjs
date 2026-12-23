@@ -36,18 +36,20 @@ test('상태 별칭과 필수 명시', () => {
 });
 
 test('헤더 매핑과 행 정규화(NFC, 공백 제거, 오류 수집)', () => {
-  const parsed = CSV.parseCSV('신청 ID,이름,전화번호,학과,상태\nD-1, 가상학생 ,010-0000-0007,가상학과,확정\n,가상,12345678,,모름');
+  const parsed = CSV.parseCSV('신청 ID,이름,전화번호,학과,상태\nD-1, 가상학생 ,010-0000-0007, 바이오의공학부 ,확정\n,가상,12345678,,모름');
   const m = CSV.guessMapping(parsed.header, ['application_ref', 'name', 'phone_last4', 'phone_full', 'department', 'application_status']);
   assert.equal(m.phone_last4, -1);
   assert.equal(m.phone_full, 2);
   const { rows, issues } = CSV.participantRows(parsed, m, true);
-  assert.deepEqual(rows[0], { application_ref: 'D-1', name: '가상학생', phone_last4: '0007', department: '가상학과', application_status: 'confirmed' });
+  // 이전 파일의 학과 열만 있어도 소속 학부로 읽고, division·department 모두 같은 학부 이름
+  assert.deepEqual(rows[0], { application_ref: 'D-1', name: '가상학생', phone_last4: '0007', division: '바이오의공학부', department: '바이오의공학부', application_status: 'confirmed' });
   assert.equal(issues[0].length, 0);
-  assert.equal(issues[1].length, 3);  // ID 없음, 학과 없음, 상태 오류
+  assert.equal(issues[1].length, 3);  // ID 없음, 소속 학부 없음, 상태 오류
   const nfd = '가'.normalize('NFD');
-  const p2 = CSV.parseCSV(`application_ref,name,phone_last4,department,application_status\nD-2,${nfd},0001,d,pending`);
+  const p2 = CSV.parseCSV(`application_ref,name,phone_last4,division,application_status\nD-2,${nfd},0001,HES,pending`);
   const r2 = CSV.participantRows(p2, CSV.guessMapping(p2.header, CSV.PARTICIPANT_HEADER), false);
   assert.equal(r2.rows[0].name, '가');
+  assert.equal(r2.rows[0].division, '보건환경융합과학부'); // 코드도 허용
 });
 
 test('조 편성 CSV는 세 열만 추출', () => {
@@ -56,29 +58,63 @@ test('조 편성 CSV는 세 열만 추출', () => {
   assert.deepEqual(rows, [{ application_ref: 'D-1', group_code: 'G01', group_name: '1조' }]);
 });
 
-test('학부 열: 학과·학부 열이 함께 있으면 각각 매핑, 행에 division 포함', () => {
-  const p = CSV.parseCSV('신청 ID,이름,뒷자리,학부,학과,상태\nD-1,가상,0007,보건정책관리학부,가상학과,확정');
-  const m = CSV.guessMapping(p.header, CSV.PARTICIPANT_HEADER);
-  assert.equal(m.department, 4);
-  assert.equal(m.division, 3);
-  const { rows } = CSV.participantRows(p, m, false);
-  assert.equal(rows[0].division, '보건정책관리학부');
-  assert.equal(rows[0].department, '가상학과');
+test('소속 학부 통합: 학부·학과 열이 함께 있으면 같을 때만 통과, 다르면 덮어쓰지 않고 오류', () => {
+  const fields = ['application_ref', 'name', 'phone_last4', 'division', 'department', 'application_status'];
+  const p = CSV.parseCSV('신청 ID,이름,뒷자리,학부,학과,상태\n'
+    + 'D-1,가상일,0001,보건정책관리학부,보건정책관리학부,확정\n'   // 같음
+    + 'D-2,가상이,0002,보건정책관리학부,가상학과,확정\n'           // 학과가 4개 학부가 아님 → 오류
+    + 'D-3,가상삼,0003,바이오의공학부,보건환경융합과학부,확정\n'   // 다름 → 오류
+    + 'D-4,가상사,0004,,바이오시스템의과학부,접수\n'               // 학부 비고 학과만 → 그 값
+    + 'D-5,가상오,0005,보건 환경융합과학부,,접수\n'                // 공백 무시
+    + 'D-6,가상육,0006,간호학부,,접수\n'                           // 4개가 아님 → 오류
+    + 'D-7,가상칠,0007,,,접수');                                    // 없음 → 오류
+  const m = CSV.guessMapping(p.header, fields);
+  assert.deepEqual([m.division, m.department], [3, 4]);
+  const { rows, issues } = CSV.participantRows(p, m, false);
+  assert.deepEqual(rows.map(r => r.division), ['보건정책관리학부', '', '', '바이오시스템의과학부', '보건환경융합과학부', '', '']);
+  assert.ok(rows.every(r => r.division === r.department));
+  assert.deepEqual(issues.map(i => i.length), [0, 1, 1, 0, 0, 1, 1]);
+  assert.match(issues[1][0], /학부\(보건정책관리학부\)와 학과\(가상학과\) 값이 다릅니다/);
+  assert.match(issues[2][0], /값이 다릅니다/);
+  assert.match(issues[5][0], /4|중 하나/);
+  assert.match(issues[6][0], /소속 학부 없음/);
 });
 
-test('조 편성 양식(학부 열 포함)을 다시 읽으면 학부도 함께 보냄', () => {
-  const p = CSV.parseCSV(CSV.GROUP_TEMPLATE_HEADER.join(',') + '\nD-1,가상,가상학과,바이오의공학부,1,1조');
+test('소속 학부 열 이름: 학부·학과·소속·소속 학부 모두 같은 항목으로 매핑', () => {
+  const fields = ['application_ref', 'name', 'phone_last4', 'division', 'department', 'application_status'];
+  for (const h of ['소속 학부', '소속학부', '학부', '소속', '학부명', 'division']) {
+    const m = CSV.guessMapping(['이름', '뒷자리', h], fields);
+    assert.equal(m.division, 2, h);
+  }
+  const m = CSV.guessMapping(['이름', '뒷자리', '학과'], fields);
+  assert.deepEqual([m.division, m.department], [-1, 2]);
+  const { rows, issues } = CSV.participantRows({ header: ['이름', '뒷자리', '학과'], rows: [['가상', '0001', '바이오의공학부']] }, m, false, { defaultStatus: 'pending', genRefs: ['X-1'] });
+  assert.equal(rows[0].division, '바이오의공학부');
+  assert.deepEqual(issues[0], []);
+  assert.equal(CSV.divisionCode(' 바이오시스템의 과학부 '), 'BSM');
+  assert.equal(CSV.divisionCode('bme'), 'BME');
+  assert.equal(CSV.divisionCode('보건과학대학'), null);
+});
+
+test('조 편성 양식(소속 학부 열 포함)을 다시 읽으면 학부도 함께 보냄, 이전 양식(학과 열)도 호환', () => {
+  assert.deepEqual(CSV.GROUP_TEMPLATE_HEADER, ['application_ref', 'name', 'division', 'group_code', 'group_name']);
+  const old = CSV.parseCSV('application_ref,name,department,division,group_code,group_name\nD-1,가상,가상학과,바이오의공학부,1,1조');
+  assert.deepEqual(CSV.groupRows(old, CSV.guessMapping(old.header, [...CSV.GROUP_HEADER, 'division'])),
+    [{ application_ref: 'D-1', group_code: '1', group_name: '1조', division: '바이오의공학부' }]);
+  const p = CSV.parseCSV(CSV.GROUP_TEMPLATE_HEADER.join(',') + '\nD-1,가상,바이오의공학부,1,1조');
   const rows = CSV.groupRows(p, CSV.guessMapping(p.header, [...CSV.GROUP_HEADER, 'division']));
   assert.deepEqual(rows, [{ application_ref: 'D-1', group_code: '1', group_name: '1조', division: '바이오의공학부' }]);
 });
 
-test('Excel 양식 머리글을 그대로 인식(학과 비면 학부 이름, 신청 ID 비면 생성 ID)', () => {
-  const p = { header: CSV.PARTICIPANT_XLSX_HEADER, rows: [['', '바이오의공학부', '가상', '0007', '', '참가 확정']] };
+test('Excel 양식 머리글을 그대로 인식(소속 학부 한 열, 신청 ID 비면 생성 ID)', () => {
+  assert.deepEqual(CSV.PARTICIPANT_XLSX_HEADER.slice(0, 5), ['신청 ID(비우면 자동)', '소속 학부', '이름', '전화번호 뒷자리', '신청 상태']);
+  assert.ok(!CSV.PARTICIPANT_XLSX_HEADER.includes('학과'));
+  const p = { header: CSV.PARTICIPANT_XLSX_HEADER, rows: [['', '바이오의공학부', '가상', '0007', '참가 확정']] };
   const fields = ['application_ref', 'division', 'name', 'phone_last4', 'phone_full', 'department', 'application_status'];
   const m = CSV.guessMapping(p.header, fields);
-  assert.deepEqual([m.application_ref, m.division, m.name, m.phone_last4, m.department, m.application_status], [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual([m.application_ref, m.division, m.name, m.phone_last4, m.department, m.application_status], [0, 1, 2, 3, -1, 4]);
   const { rows, issues } = CSV.participantRows(p, m, false, { genRefs: ['XL-00aa'] });
-  assert.deepEqual(rows[0], { application_ref: 'XL-00aa', name: '가상', phone_last4: '0007', department: '바이오의공학부', application_status: 'confirmed', division: '바이오의공학부' });
+  assert.deepEqual(rows[0], { application_ref: 'XL-00aa', name: '가상', phone_last4: '0007', division: '바이오의공학부', department: '바이오의공학부', application_status: 'confirmed' });
   assert.deepEqual(issues[0], []);
 });
 

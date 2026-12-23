@@ -5,13 +5,17 @@
 import { HttpError, json, serveJson, UUID_RE } from "../_shared/http.ts";
 import { serviceClient } from "../_shared/env.ts";
 import { type Admin, requireAdmin } from "../_shared/admin-auth.ts";
+import { takeRateLimits } from "../_shared/guard.ts";
+import type { User } from "npm:@supabase/supabase-js@2.121.0";
 
 type Payload = Record<string, unknown>;
-type Handler = (p: Payload, a: Admin) => Promise<unknown>;
+type Ctx = { origin: string };
+type Handler = (p: Payload, a: Admin, ctx: Ctx) => Promise<unknown>;
 
 const OWNER = new Set([
   "participants.assignmentTemplate", "participants.export", "groups.publishAll", "groups.hideAll",
   "settings.update", "admins.list", "admins.save", "admins.disable", "audit.list",
+  "admins.invite", "admins.inviteResend", "admins.inviteCancel", "admins.inviteRepair",
 ]);
 
 function uuid(v: unknown, field = "id"): string {
@@ -81,6 +85,110 @@ async function rpc(fn: string, args: Record<string, unknown>): Promise<unknown> 
   const { data, error } = await serviceClient().rpc(fn, args);
   if (error) dbError(error);
   return data;
+}
+
+/* ───────── 운영진 초대 공통 ───────── */
+const EMAIL_RE = /^[^@\s"'<>()\[\],;:\\]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,24}$/;
+function emailOf(v: unknown): string {
+  const e = typeof v === "string" ? v.trim().toLowerCase() : "";
+  if (e.length > 254 || !EMAIL_RE.test(e)) throw new HttpError(400, "invalid_input", "이메일 형식이 올바르지 않습니다.");
+  return e;
+}
+function nameOf(v: unknown): string {
+  const n = typeof v === "string" ? v.trim().normalize("NFC") : "";
+  if ([...n].length < 1 || [...n].length > 80) throw new HttpError(400, "invalid_input", "운영진 이름은 1~80자로 입력해 주세요.");
+  return n;
+}
+/** 역할 기본값 editor. owner 지정은 confirm_owner=true가 있어야 한다(목록 수정에서 기존 owner 유지 시는 예외: allowKeep). */
+function roleOf(v: unknown, confirmOwner: unknown, allowKeep = false): "owner" | "editor" {
+  if (v !== "owner" && v !== "editor") throw new HttpError(400, "invalid_input", "역할 값이 올바르지 않습니다.");
+  if (v === "owner" && !allowKeep && confirmOwner !== true) {
+    throw new HttpError(400, "owner_confirm_required", "owner 지정은 별도 확인이 필요합니다.");
+  }
+  return v;
+}
+function adminUrl(origin: string): string {
+  return origin.replace(/\/$/, "") + "/admin.html";
+}
+async function allAuthUsers(): Promise<User[]> {
+  const out: User[] = [];
+  for (let pageNo = 1; pageNo <= 10; pageNo++) {
+    const { data, error } = await serviceClient().auth.admin.listUsers({ page: pageNo, perPage: 200 });
+    if (error) throw new HttpError(503, "unavailable", "계정 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    out.push(...data.users);
+    if (data.users.length < 200) break;
+  }
+  return out;
+}
+async function findAuthUser(email: string): Promise<User | null> {
+  return (await allAuthUsers()).find((u) => (u.email ?? "").toLowerCase() === email) ?? null;
+}
+function mfaVerified(u: User | null): boolean {
+  return ((u?.factors ?? []) as { factor_type: string; status: string }[]).some((f) => f.factor_type === "totp" && f.status === "verified");
+}
+/** u는 getUserById 결과여야 한다(factors 포함). 초대 진행 상태: invited(메일 발송·수락 전) → mfa_pending(비밀번호 설정, OTP 미등록) → ready. 비활성은 disabled. */
+function authState(u: User | null, active: boolean) {
+  const mfa = mfaVerified(u);
+  const status = !u ? "missing" : !active ? "disabled" : !u.email_confirmed_at ? "invited" : !mfa ? "mfa_pending" : "ready";
+  return {
+    email: u?.email ?? null, mfa_verified: mfa, status,
+    invited_at: u?.invited_at ?? null, last_sign_in_at: u?.last_sign_in_at ?? null,
+    can_resend: !!u && !u.email_confirmed_at && !u.last_sign_in_at,
+    can_cancel: !!u && !!u.invited_at && !u.email_confirmed_at && !u.last_sign_in_at,
+  };
+}
+/** 수락 전(비밀번호 미설정, 로그인 기록 없음) 초대 계정만 반환. */
+async function pendingInvite(userId: string): Promise<User> {
+  const { data, error } = await serviceClient().auth.admin.getUserById(userId);
+  if (error || !data?.user) throw new HttpError(404, "not_found", "초대를 찾을 수 없습니다.");
+  const u = data.user;
+  if (!u.invited_at || u.email_confirmed_at || u.last_sign_in_at) {
+    throw new HttpError(409, "invite_accepted", "이미 초대를 수락한 계정입니다. 취소 대신 비활성화를 사용해 주세요.");
+  }
+  return u;
+}
+/** 같은 owner 10회/시간, 같은 이메일 3회/시간(재발송 포함). Supabase Auth 메일 발송 한도와 별개. */
+async function inviteLimits(actor: string, email: string): Promise<void> {
+  await takeRateLimits([
+    { scope: "admin-invite:actor", key: actor, limit: 10, windowSeconds: 3600 },
+    { scope: "admin-invite:email", key: email, limit: 3, windowSeconds: 3600 },
+  ]);
+}
+/** 기존 owner를 강등·비활성화할 때, 실제 로그인 가능한(이메일 인증 + OTP 등록) 다른 활성 owner가 있어야 한다. */
+async function requireOtherReadyOwner(exceptUserId: string): Promise<void> {
+  const { data, error } = await serviceClient().from("saeteo_admins").select("user_id").eq("role", "owner").eq("active", true);
+  if (error) dbError(error);
+  const others = (data ?? []).map((r) => r.user_id).filter((id) => id !== exceptUserId);
+  for (const id of others) {
+    const { data: u } = await serviceClient().auth.admin.getUserById(id);
+    if (u?.user?.email_confirmed_at && mfaVerified(u.user)) return;
+  }
+  throw new HttpError(409, "conflict", "OTP까지 등록을 마친 다른 활성 owner가 최소 1명 필요합니다.");
+}
+/** 초대 작업 기록(작업 코드·대상 ID만). 기록 실패는 오류 코드 이름만 로그에 남긴다. */
+async function auditSafe(actor: string, action: string, entityId: string | null): Promise<void> {
+  const { error } = await serviceClient().rpc("saeteo_audit", {
+    p_actor: actor, p_action: action, p_entity: "admin", p_entity_id: entityId, p_count: 1,
+  });
+  if (error) console.error("audit failed", action, error.code ?? "unknown");
+}
+/** Supabase Auth 초대 오류 → 운영진이 이해할 수 있는 실패 사유. 내부 메시지·이메일은 노출하지 않는다. */
+function inviteError(e: { code?: string; status?: number; message?: string } | null): HttpError {
+  const code = e?.code ?? "";
+  const msg = (e?.message ?? "").toLowerCase();
+  if (code === "over_email_send_rate_limit" || e?.status === 429) {
+    return new HttpError(429, "email_rate_limited", "메일 발송 한도에 걸렸습니다(Supabase 메일 한도). 잠시 후 재발송해 주세요.");
+  }
+  if (code === "email_exists" || code === "user_already_exists") {
+    return new HttpError(409, "account_exists", "이미 가입된 계정입니다.");
+  }
+  if (code === "email_address_invalid" || code === "validation_failed") {
+    return new HttpError(400, "invalid_email", "이메일 주소를 확인해 주세요.");
+  }
+  if (code === "email_address_not_authorized" || msg.includes("not authorized")) {
+    return new HttpError(502, "email_not_authorized", "기본 메일 서버가 이 주소로 발송하지 않습니다. 사용자 지정 SMTP 설정이 필요합니다.");
+  }
+  return new HttpError(502, "email_send_failed", "초대 메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.");
 }
 
 const NOTICE_FIELDS = ["title", "body", "home_summary", "show_home", "pinned", "is_published", "published_at"];
@@ -256,40 +364,122 @@ const handlers: Record<string, Handler> = {
     const { data, error } = await db.from("saeteo_admins").select("user_id,display_name,role,active,created_at,updated_at")
       .order("created_at");
     if (error) dbError(error);
+    // listUsers 응답에는 OTP(factors) 정보가 없으므로 운영진 상태는 계정별 조회로 판정한다.
     const items = [];
     for (const r of data ?? []) {
       const { data: u } = await db.auth.admin.getUserById(r.user_id);
-      const factors = (u?.user?.factors ?? []) as { factor_type: string; status: string }[];
-      items.push({ ...r, email: u?.user?.email ?? null, mfa_verified: factors.some((f) => f.factor_type === "totp" && f.status === "verified") });
+      items.push({ ...r, ...authState(u?.user ?? null, r.active) });
     }
-    return { items };
+    const users = await allAuthUsers();
+    const adminIds = new Set((data ?? []).map((r) => r.user_id));
+    // 초대 메일은 발송됐지만 권한 등록이 안 된 계정(복구 대상). 수락 전 계정만 표시한다.
+    const orphans = users.filter((u) => !adminIds.has(u.id) && u.invited_at && !u.email_confirmed_at && !u.last_sign_in_at)
+      .map((u) => ({ user_id: u.id, email: u.email ?? null, invited_at: u.invited_at, status: "unregistered" }));
+    return { items, orphans };
+  },
+  // 관리자 페이지에서 새 운영진 초대: Auth 초대 메일 발송 → 권한 등록(같은 요청). 기존 계정·기존 권한은 덮어쓰지 않는다.
+  "admins.invite": async (p, a, ctx) => {
+    const email = emailOf(p.email);
+    const name = nameOf(p.display_name);
+    const role = roleOf(p.role ?? "editor", p.confirm_owner);
+    await inviteLimits(a.userId, email);
+    const existing = await findAuthUser(email);
+    if (existing) {
+      const { data: row, error } = await serviceClient().from("saeteo_admins").select("user_id").eq("user_id", existing.id).maybeSingle();
+      if (error) dbError(error);
+      if (row) throw new HttpError(409, "already_admin", "이미 운영진으로 등록된 계정입니다. 목록에서 상태를 확인해 주세요.");
+      if (existing.email_confirmed_at || existing.last_sign_in_at) {
+        throw new HttpError(409, "account_exists", "이미 가입된 계정입니다. 기존 계정에 권한을 주려면 아래 '기존 계정에 권한 지정'을 사용해 주세요.");
+      }
+      throw new HttpError(409, "invite_unregistered", "권한 등록이 끝나지 않은 초대가 있습니다. 목록의 '권한 등록 재시도' 또는 '초대 취소'를 사용해 주세요.");
+    }
+    const { data: inv, error: invErr } = await serviceClient().auth.admin.inviteUserByEmail(email, { redirectTo: adminUrl(ctx.origin) });
+    if (invErr || !inv?.user?.id) {
+      await auditSafe(a.userId, "admins.inviteFailed", null);
+      throw inviteError(invErr);
+    }
+    const userId = inv.user.id;
+    const { error: regErr } = await serviceClient().rpc("saeteo_admin_save_admin", {
+      p_actor: a.userId, p_user_id: userId, p_display_name: name, p_role: role, p_active: true,
+    });
+    if (regErr) {
+      // 복구: 방금 만든 초대 계정을 지워 원상태로 되돌린다. 실패하면 '권한 미등록 초대'로 목록에 남아 재시도·취소할 수 있다.
+      const { error: delErr } = await serviceClient().auth.admin.deleteUser(userId);
+      await auditSafe(a.userId, "admins.inviteFailed", delErr ? userId : null);
+      if (!delErr) throw new HttpError(500, "register_failed", "권한 등록에 실패해 초대를 취소했습니다. 잠시 후 다시 초대해 주세요.");
+      throw new HttpError(500, "register_failed_unregistered", "초대 메일은 발송됐지만 권한 등록에 실패했습니다. 목록의 '권한 등록 재시도' 또는 '초대 취소'를 사용해 주세요.");
+    }
+    await auditSafe(a.userId, "admins.invite", userId);
+    return { user_id: userId, status: "invited" };
+  },
+  "admins.inviteResend": async (p, a, ctx) => {
+    const u = await pendingInvite(uuid(p.user_id, "user_id"));
+    const email = (u.email ?? "").toLowerCase();
+    await inviteLimits(a.userId, email);
+    const { error } = await serviceClient().auth.admin.inviteUserByEmail(email, { redirectTo: adminUrl(ctx.origin) });
+    if (error) {
+      await auditSafe(a.userId, "admins.inviteFailed", u.id);
+      throw inviteError(error);
+    }
+    await auditSafe(a.userId, "admins.inviteResend", u.id);
+    return { user_id: u.id, status: "invited" };
+  },
+  // 수락 전(비밀번호 미설정·로그인 기록 없음) 초대만 취소(Auth 계정 삭제 → 권한 행도 함께 삭제). 수락한 계정은 비활성화를 쓴다.
+  "admins.inviteCancel": async (p, a) => {
+    const u = await pendingInvite(uuid(p.user_id, "user_id"));
+    const { error } = await serviceClient().auth.admin.deleteUser(u.id);
+    if (error) throw new HttpError(502, "cancel_failed", "초대를 취소하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    await auditSafe(a.userId, "admins.inviteCancel", u.id);
+    return { user_id: u.id, status: "cancelled" };
+  },
+  // 권한 등록에 실패한 초대(권한 행 없음, 수락 전)에 권한을 등록한다. 기존 권한 행이 있으면 거부(덮어쓰지 않음).
+  "admins.inviteRepair": async (p, a) => {
+    const u = await pendingInvite(uuid(p.user_id, "user_id"));
+    const { data: row, error } = await serviceClient().from("saeteo_admins").select("user_id").eq("user_id", u.id).maybeSingle();
+    if (error) dbError(error);
+    if (row) throw new HttpError(409, "already_admin", "이미 권한이 등록되어 있습니다.");
+    const r = await rpc("saeteo_admin_save_admin", {
+      p_actor: a.userId, p_user_id: u.id, p_display_name: nameOf(p.display_name),
+      p_role: roleOf(p.role ?? "editor", p.confirm_owner), p_active: true,
+    });
+    await auditSafe(a.userId, "admins.inviteRepair", u.id);
+    return r;
   },
   "admins.save": async (p, a) => {
+    const role = roleOf(p.role, p.confirm_owner, true);
     let userId: string;
-    if (typeof p.user_id === "string" && p.user_id) userId = uuid(p.user_id, "user_id");
-    else if (typeof p.email === "string" && /^[^@\s]+@[^@\s]+$/.test(p.email.trim())) {
-      const email = p.email.trim().toLowerCase();
-      let found: string | null = null;
-      for (let pageNo = 1; pageNo <= 10 && !found; pageNo++) {
-        const { data, error } = await serviceClient().auth.admin.listUsers({ page: pageNo, perPage: 200 });
-        if (error) throw new HttpError(503, "unavailable", "잠시 후 다시 시도해 주세요.");
-        found = data.users.find((u) => (u.email ?? "").toLowerCase() === email)?.id ?? null;
-        if (data.users.length < 200) break;
-      }
-      if (!found) throw new HttpError(404, "not_found", "해당 Auth 계정이 없습니다. Supabase에서 먼저 초대해 주세요.");
-      userId = found;
-    } else throw new HttpError(400, "invalid_input", "user_id 또는 email이 필요합니다.");
-    if (p.role !== "owner" && p.role !== "editor") throw new HttpError(400, "invalid_input", "role 값이 올바르지 않습니다.");
+    let current: { role: string; active: boolean } | null = null;
+    if (typeof p.user_id === "string" && p.user_id) {
+      // 목록에서 기존 운영진 수정
+      userId = uuid(p.user_id, "user_id");
+      const { data, error } = await serviceClient().from("saeteo_admins").select("role,active").eq("user_id", userId).maybeSingle();
+      if (error) dbError(error);
+      if (!data) throw new HttpError(404, "not_found", "운영진을 찾을 수 없습니다.");
+      current = data;
+    } else {
+      // 이미 가입된 Auth 계정에 새로 권한 지정. 기존 운영진이면 덮어쓰지 않는다.
+      const u = await findAuthUser(emailOf(p.email));
+      if (!u) throw new HttpError(404, "not_found", "해당 계정이 없습니다. 새 운영진은 '운영진 초대'를 사용해 주세요.");
+      const { data, error } = await serviceClient().from("saeteo_admins").select("user_id").eq("user_id", u.id).maybeSingle();
+      if (error) dbError(error);
+      if (data) throw new HttpError(409, "already_admin", "이미 운영진으로 등록된 계정입니다. 목록에서 권한을 변경해 주세요.");
+      userId = u.id;
+    }
+    const active = p.active === undefined ? true : bool(p.active, "active");
+    if (role === "owner" && current?.role !== "owner" && p.confirm_owner !== true) {
+      throw new HttpError(400, "owner_confirm_required", "owner 지정은 별도 확인이 필요합니다.");
+    }
+    if (current?.role === "owner" && current.active && (role !== "owner" || !active)) await requireOtherReadyOwner(userId);
     return rpc("saeteo_admin_save_admin", {
-      p_actor: a.userId, p_user_id: userId, p_display_name: typeof p.display_name === "string" ? p.display_name : null,
-      p_role: p.role, p_active: p.active === undefined ? true : bool(p.active, "active"),
+      p_actor: a.userId, p_user_id: userId, p_display_name: nameOf(p.display_name), p_role: role, p_active: active,
     });
   },
   "admins.disable": async (p, a) => {
     const userId = uuid(p.user_id, "user_id");
-    const { data, error } = await serviceClient().from("saeteo_admins").select("display_name,role").eq("user_id", userId).maybeSingle();
+    const { data, error } = await serviceClient().from("saeteo_admins").select("display_name,role,active").eq("user_id", userId).maybeSingle();
     if (error) dbError(error);
     if (!data) throw new HttpError(404, "not_found", "운영진을 찾을 수 없습니다.");
+    if (data.role === "owner" && data.active) await requireOtherReadyOwner(userId);
     return rpc("saeteo_admin_save_admin", {
       p_actor: a.userId, p_user_id: userId, p_display_name: data.display_name, p_role: data.role, p_active: false,
     });
@@ -312,6 +502,6 @@ Deno.serve(serveJson({ maxBytes: 1_500_000 }, async (body, req, origin) => {
   const admin = await requireAdmin(req);
   if (OWNER.has(action) && admin.role !== "owner") throw new HttpError(403, "forbidden", "owner 권한이 필요합니다.");
   const payload = body.payload === undefined ? {} : obj(body.payload, "payload");
-  const result = await handlers[action](payload, admin);
+  const result = await handlers[action](payload, admin, { origin });
   return json(origin, 200, { ok: true, role: admin.role, result });
 }));

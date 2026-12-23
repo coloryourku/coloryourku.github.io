@@ -70,3 +70,6 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .qcard .text{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px}
 .pager{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:14px}
 @media(max-width:640px){.card{padding:14px}th,td{padding:6px 8px}}
+details>summary{cursor:pointer;font-weight:700;padding:4px 0}
+details[open]>summary{margin-bottom:8px}
+label.note input[type=checkbox]{width:auto;margin-right:6px;vertical-align:middle}

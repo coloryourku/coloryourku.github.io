@@ -355,6 +355,101 @@ if (Deno.env.get("CAPTCHA_PHASE") === "fail") {
       assert((audit.json.result as { total: number }).total > 10);
     });
 
+    await t.step("운영진 초대: owner+AAL2 전용·기본 editor·owner 확인·중복/덮어쓰기 금지·재발송·취소·복구·요청 제한·기록", async () => {
+      const MAIL = API.replace(":54321", ":54324");
+      const inbox = async (to: string) => {
+        const r = await fetch(`${MAIL}/api/v1/search?query=${encodeURIComponent("to:" + to)}`);
+        return ((await r.json()).messages ?? []) as { ID: string }[];
+      };
+      const inviteLink = async (to: string) => {
+        const [m] = await inbox(to);
+        const msg = await (await fetch(`${MAIL}/api/v1/message/${m.ID}`)).json();
+        const href = /href="([^"]+\/auth\/v1\/verify[^"]+)"/.exec(String(msg.HTML))?.[1]?.replaceAll("&amp;", "&") ?? "";
+        return new URL(href);
+      };
+      const invitee = `invitee-${RUN}@example.invalid`;
+      const base = { email: invitee, display_name: "가상 초대" };
+      // 권한: editor·AAL1·토큰 없음 거부
+      assertEquals((await adminCall(editor.aal2!, "admins.invite", base)).status, 403, "editor cannot invite");
+      assertEquals((await adminCall(aal1Owner.aal1, "admins.invite", base)).status, 403, "AAL1 cannot invite");
+      assertEquals((await call("saeteo-admin", { action: "admins.invite", payload: base })).status, 401);
+      assertEquals((await adminCall(editor.aal2!, "admins.inviteCancel", { user_id: owner.id })).status, 403);
+      // 입력 검증, owner 지정은 명시 확인 필요
+      assertEquals((await adminCall(owner.aal2!, "admins.invite", { ...base, email: "not-an-email" })).status, 400);
+      const noConfirm = await adminCall(owner.aal2!, "admins.invite", { ...base, role: "owner" });
+      assertEquals(noConfirm.status, 400);
+      assertEquals(noConfirm.json.error, "owner_confirm_required");
+      // 정상 초대(역할 미지정 → editor), 메일 발송, 링크는 admin.html로 돌아옴
+      const ok = await adminCall(owner.aal2!, "admins.invite", base);
+      assertEquals(ok.status, 200, JSON.stringify(ok.json));
+      const inviteeId = (ok.json.result as { user_id: string }).user_id;
+      const row = await svc.from("saeteo_admins").select("role,active").eq("user_id", inviteeId).single();
+      assertEquals(row.data, { role: "editor", active: true });
+      assertEquals((await inbox(invitee)).length, 1, "invite mail delivered");
+      const link = await inviteLink(invitee);
+      assertEquals(link.searchParams.get("type"), "invite");
+      assertEquals(link.searchParams.get("redirect_to"), `${ORIGIN}/admin.html`);
+      // 중복 초대·기존 권한 덮어쓰기 금지
+      const dup = await adminCall(owner.aal2!, "admins.invite", base);
+      assertEquals([dup.status, dup.json.error], [409, "already_admin"]);
+      const overwrite = await adminCall(owner.aal2!, "admins.save", { email: editor.email, display_name: "덮어쓰기", role: "owner", confirm_owner: true });
+      assertEquals([overwrite.status, overwrite.json.error], [409, "already_admin"]);
+      assertEquals((await svc.from("saeteo_admins").select("role,display_name").eq("user_id", editor.id).single()).data, { role: "editor", display_name: "가상 editor" });
+      const other = await makeUser("nonadmin", false);
+      const exists = await adminCall(owner.aal2!, "admins.invite", { email: other.email, display_name: "가상" });
+      assertEquals([exists.status, exists.json.error], [409, "account_exists"]);
+      assertEquals((await svc.from("saeteo_admins").select("user_id").eq("user_id", other.id)).data?.length, 0);
+      // 진행 상태
+      const list = await adminCall(owner.aal2!, "admins.list");
+      const item = (list.json.result as { items: Record<string, unknown>[] }).items.find((i) => i.user_id === inviteeId)!;
+      assertEquals([item.status, item.can_resend, item.can_cancel], ["invited", true, true]);
+      const ready = (list.json.result as { items: Record<string, unknown>[] }).items.find((i) => i.user_id === owner.id)!;
+      assertEquals([ready.status, ready.can_cancel], ["ready", false]);
+      // 재발송 → 메일 2통. 같은 이메일 시간당 3회 제한(초대·중복 초대 시도·재발송 모두 포함):
+      // 초대(1) + 위 중복 초대(2) + 재발송(3) → 다음 재발송 429.
+      // Supabase Auth의 같은 계정 메일 최소 간격(max_frequency: 로컬 1s, 호스팅 기본 60s) 때문에 간격을 둔다.
+      await new Promise((r) => setTimeout(r, 1100));
+      assertEquals((await adminCall(owner.aal2!, "admins.inviteResend", { user_id: inviteeId })).status, 200);
+      assertEquals((await inbox(invitee)).length, 2, "resend delivered");
+      const limited = await adminCall(owner.aal2!, "admins.inviteResend", { user_id: inviteeId });
+      assertEquals([limited.status, limited.json.error], [429, "rate_limited"]);
+      // 수락한 계정은 취소·재발송 불가(비활성화만)
+      const acc = await adminCall(owner.aal2!, "admins.inviteCancel", { user_id: editor.id });
+      assertEquals([acc.status, acc.json.error], [409, "invite_accepted"]);
+      // 초대 취소 → Auth 계정과 권한 행 함께 삭제, 링크 무효
+      assertEquals((await adminCall(owner.aal2!, "admins.inviteCancel", { user_id: inviteeId })).status, 200);
+      assertEquals((await svc.auth.admin.getUserById(inviteeId)).data.user, null);
+      assertEquals((await svc.from("saeteo_admins").select("user_id").eq("user_id", inviteeId)).data?.length, 0);
+      const dead = await fetch(link, { redirect: "manual" });
+      await dead.body?.cancel();
+      assert(!(dead.headers.get("location") ?? "").includes("access_token="), "cancelled invite link no longer signs in");
+      // 복구: 초대 메일은 나갔지만 권한 등록이 안 된 계정 → 목록 표시 → 권한 등록 재시도
+      const orphanEmail = `orphan-${RUN}@example.invalid`;
+      const { data: orphan, error: oe } = await svc.auth.admin.inviteUserByEmail(orphanEmail, { redirectTo: `${ORIGIN}/admin.html` });
+      assertEquals(oe, null);
+      const l2 = await adminCall(owner.aal2!, "admins.list");
+      assert((l2.json.result as { orphans: { user_id: string }[] }).orphans.some((o) => o.user_id === orphan.user!.id), "orphan listed");
+      const reinvite = await adminCall(owner.aal2!, "admins.invite", { email: orphanEmail, display_name: "가상 복구" });
+      assertEquals([reinvite.status, reinvite.json.error], [409, "invite_unregistered"]);
+      assertEquals((await adminCall(owner.aal2!, "admins.inviteRepair", { user_id: orphan.user!.id, display_name: "가상 복구", role: "owner" })).status, 400, "owner repair needs confirm");
+      assertEquals((await adminCall(owner.aal2!, "admins.inviteRepair", { user_id: orphan.user!.id, display_name: "가상 복구" })).status, 200);
+      assertEquals((await adminCall(owner.aal2!, "admins.inviteRepair", { user_id: orphan.user!.id, display_name: "가상 복구" })).status, 409);
+      // 승격은 명시 확인 필요, OTP 미완료 owner만 남게 하는 강등·비활성화 금지
+      const promote = await adminCall(owner.aal2!, "admins.save", { user_id: orphan.user!.id, display_name: "가상 복구", role: "owner", active: true });
+      assertEquals(promote.json.error, "owner_confirm_required");
+      assertEquals((await adminCall(owner.aal2!, "admins.save", { user_id: orphan.user!.id, display_name: "가상 복구", role: "owner", active: true, confirm_owner: true })).status, 200);
+      const selfDemote = await adminCall(owner.aal2!, "admins.save", { user_id: owner.id, display_name: "가상 owner", role: "editor", active: true });
+      assertEquals(selfDemote.status, 409, "invited owner (no OTP) cannot be the only remaining owner");
+      // 기록: 코드·대상 ID만
+      const { data: aud } = await svc.from("saeteo_admin_audit").select("action").like("action", "admins.%");
+      const acts = new Set((aud ?? []).map((x) => x.action));
+      for (const a of ["admins.invite", "admins.inviteResend", "admins.inviteCancel", "admins.inviteRepair", "admins.save"]) assert(acts.has(a), `audit ${a}`);
+      // 공개 회원가입은 계속 차단
+      const su = await fetch(`${API}/auth/v1/signup`, { method: "POST", headers: { apikey: PUB, "Content-Type": "application/json" }, body: JSON.stringify({ email: `signup-${RUN}@example.invalid`, password: PASSWORD }) });
+      await su.body?.cancel();
+      assert(su.status >= 400, "public signup disabled");
+    });
+
     // 정리: 합성 사용자 삭제(데이터는 다음 db reset으로 제거)
     for (const u of [owner, editor, stranger, disabled, aal1Owner]) {
       await svc.from("saeteo_admins").delete().eq("user_id", u.id);

@@ -11,7 +11,7 @@ const PASSWORD = `Local-E2E-${RUN}-Aa1`;
 const csv = (name, text) => ({ name, mimeType: 'text/csv', buffer: Buffer.from('\ufeff' + text, 'utf8') });
 
 test.describe.configure({ mode: 'serial' });
-let admin, site, ticket;
+let admin, site, ticket, ownerTotp;
 
 test.beforeAll(async ({ browser }) => {
   const count = await rest(env, 'saeteo_participants?select=id');
@@ -44,6 +44,7 @@ test('관리자 로그인 + OTP 등록(aal2)', async () => {
   await expect.poll(() => admin.locator('img.qr').evaluate(i => i.complete && i.naturalWidth > 0)).toBe(true);
   const secret = await admin.locator('code').textContent();
   const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(secret.trim()), digits: 6, period: 30 });
+  ownerTotp = totp;
   await admin.getByLabel('6자리 코드').fill(totp.generate());
   await admin.getByRole('button', { name: '확인' }).click();
   await expect(admin.getByRole('heading', { name: '현황' })).toBeVisible();
@@ -192,4 +193,87 @@ test('명단 상태 변경 시 조 발표 자동 종료, 작업 이력에 개인
   await expect(audit).not.toContainText('가상학생');
   await admin.getByRole('button', { name: '로그아웃' }).click();
   await expect(admin.getByRole('heading', { name: '운영진 로그인' })).toBeVisible();
+});
+
+/* 운영진 초대: owner가 관리 화면에서 초대 → 메일 링크 → 비밀번호 설정 → 로그인 → OTP 등록 → editor 화면.
+   메일은 로컬 Mailpit(127.0.0.1:54324)에서만 읽는다. */
+const MAIL = () => env.API_URL.replace(':54321', ':54324');
+async function inviteLinkFor(to) {
+  let id;
+  await expect.poll(async () => {
+    const r = await (await fetch(`${MAIL()}/api/v1/search?query=${encodeURIComponent('to:' + to)}`)).json();
+    id = r.messages?.[0]?.ID; return !!id;
+  }).toBe(true);
+  const m = await (await fetch(`${MAIL()}/api/v1/message/${id}`)).json();
+  return /href="([^"]+\/auth\/v1\/verify[^"]+)"/.exec(m.HTML)[1].replaceAll('&amp;', '&');
+}
+
+test('운영진 초대: owner 확인 필수 → editor 초대 → 비밀번호·OTP 설정 → editor로 사용, 초대 취소', async ({ browser }) => {
+  const INVITEE = `e2e-invitee-${RUN}@example.invalid`;
+  const PW2 = `Local-E2E-${RUN}-Bb2`;
+  // 앞 테스트가 로그아웃하므로 owner로 다시 로그인(비밀번호 + OTP)
+  await admin.getByLabel('이메일').fill(EMAIL);
+  await admin.getByLabel('비밀번호').fill(PASSWORD);
+  await admin.getByRole('button', { name: '로그인' }).click();
+  await expect(admin.getByRole('heading', { name: 'OTP 2단계 인증' })).toBeVisible();
+  await admin.getByLabel('6자리 코드').fill(ownerTotp.generate());
+  await admin.getByRole('button', { name: '확인' }).click();
+  await expect(admin.getByRole('heading', { name: '현황' })).toBeVisible();
+  await admin.getByRole('button', { name: '운영진', exact: true }).click();
+  const form = admin.getByRole('region', { name: '운영진 초대' });
+  await expect(form.getByRole('heading', { name: '운영진 초대' })).toBeVisible();
+  await form.getByLabel('이메일').fill(INVITEE);
+  await form.getByLabel('운영진 이름').fill('E2E 가상 초대');
+  await expect(form.getByLabel('역할')).toHaveValue('editor');
+  // owner 선택 시 별도 확인 없이 보내지 않음
+  await form.getByLabel('역할').selectOption('owner');
+  await form.getByRole('button', { name: '초대 메일 보내기' }).click();
+  await expect(form.locator('.err')).toContainText('owner 지정 확인란');
+  await form.getByLabel('역할').selectOption('editor');
+  await form.getByRole('button', { name: '초대 메일 보내기' }).click();
+  await expect(toast()).toContainText('초대 메일을 보냈습니다');
+  await expect(admin.locator('tr', { hasText: INVITEE })).toContainText('초대 메일 발송됨');
+  // 같은 이메일 다시 초대 → 덮어쓰지 않고 거부
+  await form.getByLabel('이메일').fill(INVITEE);
+  await form.getByLabel('운영진 이름').fill('덮어쓰기 시도');
+  await form.getByRole('button', { name: '초대 메일 보내기' }).click();
+  await expect(form.locator('.err')).toContainText('이미 운영진');
+
+  // 초대받은 사람(별도 브라우저)
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const inv = await ctx.newPage();
+  await inv.goto(await inviteLinkFor(INVITEE));
+  await expect(inv.getByRole('heading', { name: '운영진 계정 비밀번호 설정' })).toBeVisible();
+  expect(new URL(inv.url()).hash, 'token removed from address bar').toBe('');
+  await inv.getByLabel('새 비밀번호', { exact: true }).fill(PW2);
+  await inv.getByLabel('새 비밀번호 확인').fill(PW2);
+  await inv.getByRole('button', { name: '비밀번호 저장' }).click();
+  await expect(inv.getByRole('heading', { name: '운영진 로그인' })).toBeVisible();
+  await inv.getByLabel('이메일').fill(INVITEE);
+  await inv.getByLabel('비밀번호').fill(PW2);
+  await inv.getByRole('button', { name: '로그인' }).click();
+  await expect(inv.getByRole('heading', { name: 'OTP 2단계 인증 등록' })).toBeVisible();
+  await expect.poll(() => inv.locator('img.qr').evaluate(i => i.complete && i.naturalWidth > 0)).toBe(true);
+  const secret = (await inv.locator('code').textContent()).trim();
+  const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(secret), digits: 6, period: 30 });
+  await inv.getByLabel('6자리 코드').fill(totp.generate());
+  await inv.getByRole('button', { name: '확인' }).click();
+  await expect(inv.getByRole('heading', { name: '현황' })).toBeVisible();
+  await expect(inv.locator('.who-name')).toContainText('editor');
+  await expect(inv.locator('nav.tabs')).not.toContainText('운영진');
+  await inv.screenshot({ path: 'test-results/flow-invitee-editor-390.png' });
+  await ctx.close();
+
+  // owner 화면: 상태 갱신, 다른 초대를 만들어 취소
+  await admin.getByRole('button', { name: '운영진', exact: true }).click();
+  await expect(admin.locator('tr', { hasText: INVITEE })).toContainText('사용 가능');
+  const CANCEL = `e2e-cancel-${RUN}@example.invalid`;
+  await form.getByLabel('이메일').fill(CANCEL);
+  await form.getByLabel('운영진 이름').fill('E2E 취소 대상');
+  await form.getByRole('button', { name: '초대 메일 보내기' }).click();
+  await expect(toast()).toContainText('초대 메일을 보냈습니다');
+  await admin.locator('tr', { hasText: CANCEL }).getByRole('button', { name: '초대 취소' }).click();
+  await expect(toast()).toContainText('초대를 취소했습니다');
+  await expect(admin.locator('tr', { hasText: CANCEL })).toHaveCount(0);
+  await admin.screenshot({ path: 'test-results/flow-admins-1140.png', fullPage: true });
 });

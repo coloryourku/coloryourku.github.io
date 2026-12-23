@@ -679,30 +679,114 @@ async function settings() {
 }
 
 async function admins() {
-  const { items } = await api('admins.list');
+  const { items, orphans = [] } = await api('admins.list');
   const reload = () => show('admins');
-  const email = el('input', { type: 'email', maxlength: '254' }), name = el('input', { maxlength: '80' });
-  const role = el('select', null, el('option', { value: 'editor', text: 'editor' }), el('option', { value: 'owner', text: 'owner' }));
-  const add = btn('운영진 지정', () => pending(add, () =>
-    api('admins.save', { email: email.value.trim(), display_name: name.value.trim(), role: role.value })
-      .then(() => { toast('지정했습니다. 해당 계정이 OTP를 등록하면 사용할 수 있습니다.'); reload(); }, e => showError(e, reload))));
+  const roleSelect = (value = 'editor', isNew = false) => {
+    const s = el('select', null, el('option', { value: 'editor', text: isNew ? 'editor (기본)' : 'editor' }), el('option', { value: 'owner', text: 'owner' }));
+    s.value = value; return s;
+  };
+  const when = v => v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' }) : '-';
+  const STATUS = {
+    invited: ['warn', '초대 메일 발송됨 · 수락 전'], mfa_pending: ['warn', '비밀번호 설정 · OTP 미등록'],
+    ready: ['on', '사용 가능'], disabled: ['off', '비활성'], missing: ['off', '계정 없음'],
+  };
+  /* owner 지정은 체크박스로 한 번 더 확인 */
+  const ownerGuard = (select, alreadyOwner = false) => {
+    const box = el('input', { type: 'checkbox' });
+    const wrap = el('label', { class: 'note' }, box, ' owner는 운영진 초대·권한 변경·명단 내보내기·조 발표까지 할 수 있습니다. 이 사람을 owner로 지정합니다.');
+    const needed = () => select.value === 'owner' && !alreadyOwner; // 이미 owner인 계정 유지에는 확인 불필요
+    const sync = () => { wrap.hidden = !needed(); if (wrap.hidden) box.checked = false; };
+    select.addEventListener('change', sync); sync();
+    return { wrap, ok: () => !needed() || box.checked };
+  };
+  const failMsg = e => e.status === 429 ? e.message : e.message || '요청을 처리하지 못했습니다.';
+
+  // ── 새 운영진 초대 ──
+  const iEmail = el('input', { type: 'email', maxlength: '254', autocomplete: 'off' });
+  const iName = el('input', { maxlength: '80', autocomplete: 'off' });
+  const iRole = roleSelect('editor', true);
+  const iGuard = ownerGuard(iRole);
+  const iMsg = el('p', { class: 'err', role: 'alert' });
+  const invite = btn('초대 메일 보내기', () => pending(invite, async () => {
+    iMsg.textContent = '';
+    if (!iGuard.ok()) { iMsg.textContent = 'owner 지정 확인란에 체크해 주세요.'; return; }
+    try {
+      await api('admins.invite', { email: iEmail.value.trim(), display_name: iName.value.trim(), role: iRole.value, confirm_owner: iRole.value === 'owner' });
+      toast('초대 메일을 보냈습니다. 받는 사람이 메일의 링크로 비밀번호를 정하고 OTP를 등록하면 사용할 수 있습니다.');
+      reload();
+    } catch (e) { iMsg.textContent = '초대 실패: ' + failMsg(e); } // 실패 사유가 사라지지 않도록 화면을 다시 그리지 않는다
+  }));
+
+  // ── 운영진 목록 ──
   const rows = items.map(a => {
-    const r = el('select', null, el('option', { value: 'editor', text: 'editor' }), el('option', { value: 'owner', text: 'owner' }));
-    r.value = a.role;
+    const r = roleSelect(a.role);
+    const g = ownerGuard(r, a.role === 'owner');
+    const [cls, label] = STATUS[a.status] || ['off', a.status];
+    const act = [];
+    if (a.can_resend && a.active) act.push(btn('초대 재발송', ev => pending(ev.target, () => api('admins.inviteResend', { user_id: a.user_id })
+      .then(() => { toast('초대 메일을 다시 보냈습니다.'); reload(); }, e => toast('재발송 실패: ' + failMsg(e), true))), 'btn sub'));
+    if (a.can_cancel) act.push(btn('초대 취소', ev => {
+      if (confirm(`${a.display_name}님의 초대를 취소할까요? 초대 링크가 무효가 되고 계정이 삭제됩니다.`)) pending(ev.target, () => api('admins.inviteCancel', { user_id: a.user_id })
+        .then(() => { toast('초대를 취소했습니다.'); reload(); }, e => showError(e, reload)));
+    }, 'btn danger'));
+    act.push(btn('권한 저장', ev => {
+      if (!g.ok()) { toast('owner 지정 확인란에 체크해 주세요.', true); return; }
+      pending(ev.target, () => api('admins.save', { user_id: a.user_id, display_name: a.display_name, role: r.value, active: a.active, confirm_owner: r.value === 'owner' && a.role !== 'owner' })
+        .then(() => { toast('저장했습니다.'); reload(); }, e => showError(e, reload)));
+    }, 'btn sub'));
+    if (!a.can_cancel) act.push(a.active
+      ? btn('비활성화', ev => { if (confirm(`${a.display_name} 계정을 비활성화할까요? 즉시 관리자 페이지를 사용할 수 없게 됩니다.`)) pending(ev.target, () => api('admins.disable', { user_id: a.user_id }).then(reload, e => showError(e, reload))); }, 'btn danger')
+      : btn('다시 활성화', ev => pending(ev.target, () => api('admins.save', { user_id: a.user_id, display_name: a.display_name, role: a.role, active: true, confirm_owner: false }).then(reload, e => showError(e, reload))), 'btn sub'));
     return el('tr', null, el('td', { text: a.display_name }), el('td', { text: a.email || '-' }),
-      el('td', null, r), el('td', null, el('span', { class: 'tag ' + (a.active ? 'on' : 'off'), text: a.active ? '활성' : '비활성' })),
-      el('td', { text: a.mfa_verified ? 'OTP 등록' : '미등록' }),
-      el('td', null, el('div', { class: 'btns' },
-        btn('권한 저장', ev => pending(ev.target, () => api('admins.save', { user_id: a.user_id, display_name: a.display_name, role: r.value, active: a.active }).then(reload, e => showError(e, reload))), 'btn sub'),
-        a.active ? btn('비활성화', ev => { if (confirm(`${a.display_name} 계정을 비활성화할까요?`)) pending(ev.target, () => api('admins.disable', { user_id: a.user_id }).then(reload, e => showError(e, reload))); }, 'btn danger')
-          : btn('다시 활성화', ev => pending(ev.target, () => api('admins.save', { user_id: a.user_id, display_name: a.display_name, role: a.role, active: true }).then(reload, e => showError(e, reload))), 'btn sub'))));
+      el('td', null, r, g.wrap), el('td', null, el('span', { class: 'tag ' + cls, text: label })),
+      el('td', { text: a.status === 'invited' ? '초대 ' + when(a.invited_at) : '최근 로그인 ' + when(a.last_sign_in_at) }),
+      el('td', null, el('div', { class: 'btns' }, act)));
   });
-  view.replaceChildren(el('section', { class: 'card' },
-    el('h2', { text: '운영진 계정' }),
-    el('p', { class: 'note', text: '새 운영진은 먼저 Supabase Dashboard → Authentication → Users에서 이메일로 초대합니다(공개 회원가입은 꺼져 있음). 초대받은 사람이 비밀번호를 정한 뒤, 여기서 이메일로 지정하세요.\n마지막 활성 owner는 비활성화·강등할 수 없습니다. 비밀번호를 공유하지 마세요.' }),
-    table(['이름', '이메일', '권한', '상태', '2단계 인증', ''], rows),
-    el('h3', { text: '운영진 지정' }),
-    el('div', { class: 'row' }, field('Auth 계정 이메일', email), field('표시 이름', name), field('권한', role), el('div', { class: 'shrink' }, add))));
+
+  // ── 권한 등록 실패 초대(복구) ──
+  const orphanRows = orphans.map(o => {
+    const n = el('input', { maxlength: '80', placeholder: '운영진 이름' });
+    const r = roleSelect('editor', true);
+    const g = ownerGuard(r);
+    return el('tr', null, el('td', { text: o.email || '-' }), el('td', { text: '초대 ' + when(o.invited_at) }),
+      el('td', null, n, r, g.wrap),
+      el('td', null, el('div', { class: 'btns' },
+        btn('권한 등록 재시도', ev => {
+          if (!g.ok()) { toast('owner 지정 확인란에 체크해 주세요.', true); return; }
+          pending(ev.target, () => api('admins.inviteRepair', { user_id: o.user_id, display_name: n.value.trim(), role: r.value, confirm_owner: r.value === 'owner' })
+            .then(() => { toast('권한을 등록했습니다.'); reload(); }, e => showError(e, reload)));
+        }, 'btn sub'),
+        btn('초대 취소', ev => { if (confirm('이 초대를 취소할까요?')) pending(ev.target, () => api('admins.inviteCancel', { user_id: o.user_id }).then(reload, e => showError(e, reload))); }, 'btn danger'))));
+  });
+
+  // ── 이미 가입된 계정에 권한 지정(예외적인 경우) ──
+  const xEmail = el('input', { type: 'email', maxlength: '254', autocomplete: 'off' }), xName = el('input', { maxlength: '80' });
+  const xRole = roleSelect('editor', true);
+  const xGuard = ownerGuard(xRole);
+  const assign = btn('권한 지정', () => {
+    if (!xGuard.ok()) { toast('owner 지정 확인란에 체크해 주세요.', true); return; }
+    pending(assign, () => api('admins.save', { email: xEmail.value.trim(), display_name: xName.value.trim(), role: xRole.value, confirm_owner: xRole.value === 'owner' })
+      .then(() => { toast('지정했습니다. 해당 계정이 OTP를 등록하면 사용할 수 있습니다.'); reload(); }, e => showError(e, reload)));
+  });
+
+  view.replaceChildren(
+    el('section', { class: 'card', 'aria-label': '운영진 초대' },
+      el('h2', { text: '운영진 초대' }),
+      el('p', { class: 'note', text: '이메일로 초대 메일을 보냅니다. 받는 사람은 메일의 링크로 비밀번호를 정하고, 처음 로그인할 때 OTP 앱을 등록한 뒤 사용할 수 있습니다.\n이미 운영진이거나 이미 가입된 계정은 덮어쓰지 않습니다. 공개 회원가입은 계속 꺼져 있습니다.' }),
+      el('div', { class: 'row' }, field('이메일', iEmail), field('운영진 이름', iName), field('역할', iRole), el('div', { class: 'shrink' }, invite)),
+      iGuard.wrap, iMsg),
+    el('section', { class: 'card', 'aria-label': '운영진 계정' },
+      el('h2', { text: '운영진 계정' }),
+      el('p', { class: 'note', text: '수락 전 초대는 재발송·취소할 수 있고, 수락한 계정은 비활성화합니다. OTP까지 마친 활성 owner가 최소 1명 남아야 합니다.' }),
+      table(['이름', '이메일', '역할', '상태', '기록', ''], rows),
+      orphans.length ? [el('h3', { text: '권한 등록이 끝나지 않은 초대' }),
+        el('p', { class: 'warn', text: '초대 메일은 발송됐지만 권한 등록에 실패한 계정입니다. 권한을 다시 등록하거나 초대를 취소해 주세요.' }),
+        table(['이메일', '기록', '이름·역할', ''], orphanRows)] : null),
+    el('section', { class: 'card', 'aria-label': '기존 계정에 권한 지정' },
+      el('details', null, el('summary', { text: '이미 가입된 계정에 권한 지정' }),
+        el('p', { class: 'note', text: '초대 없이 이미 Supabase Auth 계정이 있는 경우에만 사용합니다. 기존 운영진은 위 목록에서 수정합니다.' }),
+        el('div', { class: 'row' }, field('계정 이메일', xEmail), field('운영진 이름', xName), field('역할', xRole), el('div', { class: 'shrink' }, assign)),
+        xGuard.wrap)));
 }
 
 async function audit(pre, pageNo = 0) {

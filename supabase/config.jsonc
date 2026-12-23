@@ -228,7 +228,9 @@
 
     "rate_limit": {
       // Number of emails that can be sent per hour. Requires auth.email.smtp to be enabled.
-      "email_sent": 2,
+      // 로컬·CI 전용 값(운영진 초대 재발송·요청 제한 테스트). 호스팅 프로젝트의 메일 한도는 Dashboard/SMTP 설정에서 따로 정하며
+      // 이 파일을 원격에 push하지 않는다. 호스팅 기본 메일 서버는 시간당 약 2통으로 제한된다.
+      "email_sent": 30,
       // Number of SMS messages that can be sent per hour. Requires auth.sms to be enabled.
       "sms_sent": 30,
       // Number of anonymous sign-ins that can be made per hour per IP address. Requires enable_anonymous_sign_ins = true.

@@ -63,7 +63,7 @@
 1. Cloudflare Turnstile 위젯 hostname에서 `localhost` 제거(`coloryourku.github.io`만).
 2. Edge Function secrets: `ALLOWED_ORIGINS=https://coloryourku.github.io`, `TURNSTILE_ALLOWED_HOSTNAMES=coloryourku.github.io`. HMAC 키는 유지(바꾸면 기존 문의 접수번호로 답변 확인 불가).
 3. Auth URL: Site URL `https://coloryourku.github.io/admin.html`, Redirect URLs에서 `localhost` 제거. 초대·재설정 메일 링크가 운영 주소로 오는지 확인.
-4. 메일: **Gmail SMTP 사용 승인됨(무료, 2026-12-24)**. 행사용 Gmail 앱 비밀번호를 대시보드 SMTP에만 입력(README "같은 조 조원 보기" 절). 메일 발송 한도 상향, OTP 600초·6자리, Magic Link 템플릿을 `supabase/templates/participant_otp.html`로. 공개 가입은 OFF 유지. **유료 서비스 가입 금지.**
+4. 메일: **2026-12-24 정식 오픈에서는 보류**(SMTP 미설정, 조원 명단 기능 `memberRoster: false`로 숨김, 초대·재설정 메일 제한은 ADMIN-MANUAL 1.1). 나중에 진행 시 — Gmail SMTP 사용 승인됨(무료, 2026-12-24). 행사용 Gmail 앱 비밀번호를 대시보드 SMTP에만 입력(README "같은 조 조원 보기" 절). 메일 발송 한도 상향, OTP 600초·6자리, Magic Link 템플릿을 `supabase/templates/participant_otp.html`로. 공개 가입은 OFF 유지. **유료 서비스 가입 금지.**
 5. `docs/config.js` production 프로필에 공개값 3개(Project URL, publishable key, Turnstile site key) 입력하는 PR. 같은 PR에서 staging 프로필 값을 비운다(localhost 테스트 종료).
 6. `docs/admin.html` CSP의 `http://127.0.0.1:54321`(로컬 개발용)은 남겨도 운영에 영향 없음. 제거하면 로컬 개발 시 관리 페이지가 막히므로 유지하고 기록만 남긴다.
 7. GitHub: branch protection(main, 필수 체크 `frontend-preflight`·`local-db-regression`), secret scanning·push protection, Pages `main:/docs`. (2026-12-24 확인: main **보호 미설정** — 병합 전에 설정 권장)

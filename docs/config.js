@@ -10,14 +10,18 @@
 (function () {
   var PROFILES = {
     production: {
-      supabaseUrl: '',          // 예: https://<운영 project ref>.supabase.co
-      publishableKey: '',       // 운영 publishable key
-      turnstileSiteKey: '',     // 운영 Turnstile site key (운영 위젯, hostname=coloryourku.github.io)
+      supabaseUrl: 'https://hgcmzryqsjkjkiidfaie.supabase.co',
+      publishableKey: 'sb_publishable_YI_9qv4RTUY-NIBYtZeffQ_mawKV5w0',
+      turnstileSiteKey: '0x4AAAAAAG-JWvGBcl02AIZk',
+      // 같은 조 조원 명단(참가자 이메일 6자리 인증): SMTP 설정 전까지 보류. 켜려면 SMTP 설정·검증 후 true.
+      memberRoster: false,
     },
     staging: {
-      supabaseUrl: 'https://hgcmzryqsjkjkiidfaie.supabase.co',          // 예: https://<staging project ref>.supabase.co
-      publishableKey: 'sb_publishable_YI_9qv4RTUY-NIBYtZeffQ_mawKV5w0',
-      turnstileSiteKey: '0x4AAAAAAG-JWvGBcl02AIZk',     // staging 위젯 또는 Cloudflare 테스트 키
+      // 정식 오픈(2026-12-24)으로 localhost 시험 종료: 운영 서버는 localhost 요청을 거부(CORS)한다.
+      supabaseUrl: '',
+      publishableKey: '',
+      turnstileSiteKey: '',
+      memberRoster: false,
     },
     local: {
       supabaseUrl: 'http://127.0.0.1:54321',
@@ -25,6 +29,7 @@
       publishableKey: 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH',
       // Cloudflare 공식 테스트 site key: 항상 통과(보이는 위젯). 운영 키와 분리.
       turnstileSiteKey: '1x00000000000000000000AA',
+      memberRoster: true, // 로컬 Mailpit으로 회귀 시험만
     },
   };
   var HOSTS = { 'coloryourku.github.io': 'production', 'localhost': 'staging', '127.0.0.1': 'local' };
@@ -36,5 +41,6 @@
     publishableKey: p.publishableKey,
     turnstileSiteKey: p.turnstileSiteKey,
     configured: !!(p.supabaseUrl && p.publishableKey && p.turnstileSiteKey),
+    memberRoster: p.memberRoster === true,
   });
 })();

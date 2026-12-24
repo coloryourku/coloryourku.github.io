@@ -404,6 +404,49 @@ test('같은 조 조원 보기: 동의·이메일 등록(관리자) → owner �
   await expect(roster).toBeHidden();
 });
 
+/* 정식 오픈(SMTP 보류) 설정 재현: config.js memberRoster=false. 서버 스위치가 켜져 있어도 참가자 버튼은 없고,
+   관리자는 끄기만 할 수 있으며 끈 뒤에는 켜기 버튼이 사라진다. 조 조회 자체는 그대로 된다. */
+const rosterOff = async ctx => ctx.route('**/config.js', async r => {
+  const res = await r.fetch(); const body = (await res.text()).replace(/memberRoster: true/g, 'memberRoster: false');
+  if (!/memberRoster: false/.test(body)) throw new Error('config.js memberRoster flag missing');
+  await r.fulfill({ response: res, body });
+});
+test('조원 명단 보류(memberRoster=false): 참가자 버튼 숨김·조 조회 유지, 관리자 켜기 버튼 숨김', async ({ browser }) => {
+  const sctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await rosterOff(sctx);
+  const s2 = await sctx.newPage();
+  await s2.goto('/#group');
+  const form = s2.locator('.p-group form');
+  await expect(form.locator('input[name=name]')).toBeEnabled({ timeout: 10_000 });
+  expect(await s2.evaluate(() => window.SAETEO_CONFIG.memberRoster)).toBe(false);
+  await form.locator('input[name=name]').fill('가상학생'); await form.locator('input[name=phone]').fill('0007');
+  await form.locator('button.btn').click();
+  await expect(s2.locator('.p-group .res.result dd').first()).toHaveText('바이오의공학부', { timeout: 30_000 });
+  await expect(s2.locator('.p-group .res.result:not(.roster)')).toContainText('조원 명단은 운영진이 별도로 안내합니다.');
+  await expect(s2.getByRole('button', { name: '같은 조 조원 보기' })).toHaveCount(0);
+  await sctx.close();
+
+  const actx = await browser.newContext({ viewport: { width: 1140, height: 900 } });
+  await rosterOff(actx);
+  const a2 = await actx.newPage(); a2.on('dialog', d => d.accept());
+  await a2.goto('/admin.html');
+  await a2.getByLabel('이메일').fill(EMAIL); await a2.getByLabel('비밀번호').fill(PASSWORD);
+  await a2.getByRole('button', { name: '로그인' }).click();
+  await a2.getByLabel('6자리 코드').fill(ownerTotp.generate());
+  await a2.getByRole('button', { name: '확인' }).click();
+  await expect(a2.getByRole('heading', { name: '현황' })).toBeVisible();
+  await a2.getByRole('button', { name: '조 편성', exact: true }).click();
+  const card = a2.getByRole('region', { name: '최종 검수 및 전체 발표' });
+  // 이미 켜져 있던 스위치는 끌 수 있어야 한다(안전 방향)
+  await card.getByRole('button', { name: '조원 명단 공개 끄기' }).click();
+  await expect(a2.locator('.toast')).toContainText('조원 명단 공개를 껐습니다');
+  await expect(card).toContainText('조원 명단: 사용 안 함(운영진 별도 안내)');
+  await expect(card.getByRole('button', { name: /조원 명단 공개/ })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '발표 취소(전체 비공개)' })).toBeVisible(); // 조 편성 발표는 그대로
+  await a2.getByRole('button', { name: '로그아웃' }).click();
+  await actx.close();
+});
+
 test('익명 질문 → 접수번호 1회 표시 → 운영진 답변 → 접수번호로 확인', async () => {
   await site.goto('about:blank'); await site.goto('/#faq');
   await expect(site.locator('#qna-q')).toBeEnabled({ timeout: 10_000 });

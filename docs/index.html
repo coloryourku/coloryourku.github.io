@@ -1361,7 +1361,7 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
           const item = d && d.ok && Array.isArray(d.items) ? d.items.find(x => Array.isArray(x) && x[1]) : null;
           if (d && d.ok && item) {
             showResult(res, group ? '' : (item[1] === '취소' ? 'warn' : ''), group ? '조 편성 결과' : '신청 정보 확인 결과', d.items.filter(x => Array.isArray(x) && x[1]),
-            group ? (rosterOpen ? '같은 조 조원 이름은 아래 "같은 조 조원 보기"에서 이메일 인증 후 볼 수 있습니다.' : '조원 명단은 아직 공개되지 않았습니다. 행사 당일 안내에 따라 모여 주세요.')
+            group ? (rosterOpen ? '같은 조 조원 이름은 아래 "같은 조 조원 보기"에서 이메일 인증 후 볼 수 있습니다.' : '조원 명단은 운영진이 별도로 안내합니다.')
               : (item[1] === '접수' ? '신청이 접수되었습니다. 참가 확정은 운영진 확인 후 안내합니다.' : item[1] === '취소' ? '취소된 신청입니다. 착오라면 운영진에게 문의해 주세요.' : ''));
             if (group && rosterOpen) res.append(roster.offer());
           } else if (d && d.ok) showState(res, group ? 'unassigned' : 'none');
@@ -1505,7 +1505,7 @@ if (!(window.CSS && CSS.supports && CSS.supports('height', '1svh'))) {
     settingsBusy = true;
     SaeteoAPI.settings().then(s => {
       lookups.forEach(x => x.setOpen(!!(x.group ? s.group_lookup_enabled : s.registration_lookup_enabled)));
-      rosterOpen = !!(s.group_lookup_enabled && s.group_roster_enabled);
+      rosterOpen = !!(window.SAETEO_CONFIG && window.SAETEO_CONFIG.memberRoster && s.group_lookup_enabled && s.group_roster_enabled);
       setAsk(!!s.qna_submission_enabled, '현재 질문 접수 기간이 아닙니다.');
     }, () => {
       lookups.forEach(x => x.setOpen(false, NO_NET));

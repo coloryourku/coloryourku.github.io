@@ -2,7 +2,7 @@
 // → 전체 발표 → 참가자 조회(Turnstile 테스트 위젯) → 익명 질문/답변. CSV는 메모리 버퍼로만 만들고 디스크에 저장하지 않는다.
 import { test, expect } from '@playwright/test';
 import * as OTPAuth from 'otpauth';
-import { localEnv, rest } from './helpers.js';
+import { localEnv, rest, localEmailHash } from './helpers.js';
 import { xlsx } from './xlsx-fixture.js';
 import http from 'node:http';
 
@@ -197,6 +197,33 @@ test('신청 명단 Excel: 양식 다운로드 → .xlsx 업로드 → 오류 �
   await expect(admin.locator('tr', { hasText: 'E2E-001' })).toHaveCount(0);
   await admin.getByRole('button', { name: '전체 전체 5명 보기' }).click(); // 4명 + 개별 등록 후 취소한 1명
   await expect(admin.locator('tr', { hasText: 'E2E-001' })).toBeVisible();
+
+  // 예전 양식(이메일·개인정보 동의 열 포함): 두 열은 읽지 않고 무시, 안내만 표시, 나머지는 정상 저장. 이메일은 서버로 가지 않는다.
+  const OLD = [...H, '이메일', '개인정보 활용 동의'];
+  const sent = [];
+  const watch = r => { if (r.url().includes('/functions/v1/saeteo-admin')) sent.push(r.postData() || ''); };
+  admin.on('request', watch);
+  await admin.getByRole('button', { name: 'Excel·CSV 가져오기' }).click();
+  await admin.getByLabel('Excel 또는 CSV 파일').setInputFiles({ name: 'old.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: xlsx(OLD, [['E2E-OLD1', '바이오시스템의과학부', '가상옛양식', '0421', '접수', 'old-form@example.invalid', '동의']]) });
+  await admin.getByRole('button', { name: '파일 읽기' }).click();
+  await expect(admin.getByText('신청자 이메일·동의 정보는 수집하지 않아 다음 열은 읽지 않고 무시합니다: 이메일, 개인정보 활용 동의')).toBeVisible();
+  await expect(admin.getByLabel('이메일 열(조원 확인 인증용)')).toHaveCount(0);
+  await admin.getByRole('button', { name: '미리보기(검증)' }).click();
+  await expect(admin.locator('.pv')).toContainText('오류 없음');
+  await expect(admin.locator('.pv')).not.toContainText('old-form@example.invalid');
+  await admin.getByRole('button', { name: '선택한 행 저장' }).click();
+  // 앞 저장의 같은 토스트 문구와 구분하려고, 목록에 새 행이 나타날 때까지 기다린다
+  await expect(admin.locator('tr', { hasText: 'E2E-OLD1' })).toBeVisible();
+  admin.off('request', watch);
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.join('\n')).not.toContain('old-form@example.invalid');
+  expect(sent.join('\n')).not.toContain('name_public');
+  await expect.poll(async () => (await rest(env, 'saeteo_participants?select=name_public,email_hash&application_ref=eq.E2E-OLD1'))[0])
+    .toEqual({ name_public: false, email_hash: null });
+  // 다음 테스트에 영향이 없도록 취소 처리(확정자가 아니므로 조 편성과 무관)
+  await admin.locator('tr', { hasText: 'E2E-OLD1' }).getByRole('button', { name: '취소 처리' }).click();
+  await expect(toast()).toContainText('취소 처리했습니다');
 });
 
 test('Google Forms: owner 폼 연결·질문 매핑 → 응답 가져오기 미리보기 → 저장 → 재가져오기 시 중복 없음 (로컬 가짜 Google 서버)', async () => {
@@ -232,6 +259,7 @@ test('Google Forms: owner 폼 연결·질문 매핑 → 응답 가져오기 미�
     await expect(panel.getByLabel('이름 질문')).toHaveValue('qn');
     await expect(panel.getByLabel('전화번호 질문')).toHaveValue('qp');
     await expect(panel.getByLabel('학부 질문')).toHaveValue('qd');
+    await expect(panel.getByText(/이메일 질문|개인정보 활용 동의 질문/)).toHaveCount(0); // 신청자 이메일 미수집
     await panel.getByRole('button', { name: '이 폼 연결 저장(owner)' }).click();
     await expect(toast()).toContainText('폼 연결을 저장했습니다');
     await expect(panel).toContainText('연결된 폼: 가상 E2E 신청 폼');
@@ -346,17 +374,19 @@ test('참가자 조회: 신청 상태·조명만, 동명이인 거부 (Turnstile
   await expect(site.locator('#lookup-phone')).toHaveValue('');
 });
 
-test('같은 조 조원 보기: 동의·이메일 등록(관리자) → owner 명단 공개 ON → 이메일 6자리 인증 → 명단(나 표시) → 상호 공개 → 닫기', async () => {
+test('같은 조 조원 보기(서버 기능 회귀, 운영 화면에서는 숨김): 동의·이메일 해시 준비(로컬 DB) → owner 명단 공개 ON → 이메일 6자리 인증 → 명단(나 표시) → 상호 공개 → 닫기', async () => {
   const email = `e2e-roster-${RUN}@example.invalid`;
-  // 관리자: E2E-001에게 개인정보 활용 동의 + 이메일 등록(이메일은 해시로만 저장, 다시 보이지 않음)
+  // 관리 화면에서는 신청자 이메일을 더 이상 받지 않는다: 편집 창에 동의·이메일 칸이 없어야 한다.
   await admin.getByRole('button', { name: '신청 명단' }).click();
   await admin.locator('tr', { hasText: 'E2E-001' }).getByRole('button', { name: '수정' }).click();
-  await admin.getByLabel('개인정보 활용 동의(같은 조 조원에게 이름 공개·이메일 인증)').check();
-  await admin.getByLabel('이메일', { exact: true }).fill(email);
-  await admin.getByRole('button', { name: '저장', exact: true }).click();
-  await expect(toast()).toContainText('저장했습니다');
-  await expect(admin.locator('tr', { hasText: 'E2E-001' })).toContainText('공개·이메일');
-  await expect(admin.locator('body')).not.toContainText(email);
+  const editor = admin.locator('section.card', { has: admin.getByRole('heading', { name: '참가자 수정' }) });
+  await expect(editor.locator('input[type=email]')).toHaveCount(0);
+  await expect(editor).not.toContainText('개인정보 활용 동의');
+  await editor.getByRole('button', { name: '닫기' }).click();
+  await expect(admin.locator('table').first()).not.toContainText('조원 공개');
+  // 서버 기능 회귀용 준비: 로컬 DB에 직접 동의 + 이메일 HMAC(로컬 임시 키) 저장
+  const [me] = await rest(env, 'saeteo_participants?select=id&application_ref=eq.E2E-001');
+  await rest(env, `saeteo_participants?id=eq.${me.id}`, { method: 'PATCH', body: { name_public: true, email_hash: localEmailHash(email) } });
   // owner: 조원 명단 공개 켜기(발표 중일 때만 가능)
   await admin.getByRole('button', { name: '조 편성', exact: true }).click();
   const finalCard = admin.getByRole('region', { name: '최종 검수 및 전체 발표' });

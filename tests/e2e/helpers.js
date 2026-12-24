@@ -23,3 +23,12 @@ export async function noHorizontalOverflow(page) {
     return app.scrollWidth <= app.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
   });
 }
+/** 로컬 임시 EMAIL_HMAC_KEY(supabase/functions/.env, gitignored)로 서버와 같은 이메일 해시를 만든다. 키는 출력하지 않는다. */
+import { readFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+export function localEmailHash(email) {
+  const envFile = readFileSync(new URL('../../supabase/functions/.env', import.meta.url), 'utf8');
+  const key = /^EMAIL_HMAC_KEY=(.+)$/m.exec(envFile)?.[1]?.trim();
+  if (!key) throw new Error('EMAIL_HMAC_KEY missing in local functions .env');
+  return createHmac('sha256', key).update(`participant-email\u0000${email.trim().toLowerCase()}`).digest('hex');
+}

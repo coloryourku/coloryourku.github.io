@@ -99,7 +99,7 @@ export function unifyDivision(divisionText, departmentText) {
   return { code, name: divisionName(code), error: null };
 }
 /** Excel 신청 명단 양식 머리글(한글). guessMapping이 그대로 인식한다. */
-export const PARTICIPANT_XLSX_HEADER = ['신청 ID(비우면 자동)', '소속 학부', '이름', '전화번호 뒷자리', '신청 상태', '이메일', '개인정보 활용 동의'];
+export const PARTICIPANT_XLSX_HEADER = ['신청 ID(비우면 자동)', '소속 학부', '이름', '전화번호 뒷자리', '신청 상태'];
 export const GROUP_HEADER = ['application_ref', 'group_code', 'group_name'];
 const ALIASES = {
   application_ref: ['application_ref', '신청id', '신청 id', '신청번호', '응답id', 'id', '신청 id(비우면 자동)'],
@@ -110,8 +110,6 @@ const ALIASES = {
   department: ['department', '학과', '전공', '학과명'],
   division: ['division', 'division_code', '소속 학부', '소속학부', '학부', '학부명', '소속', '학부/학과'],
   application_status: ['application_status', '신청 상태', '상태', 'status'],
-  email: ['email', 'e-mail', '이메일', '이메일 주소', '메일', '이메일 주소(인증용)'],
-  consent: ['consent', '개인정보 활용 동의', '개인정보 수집 및 이용 동의', '개인정보 동의', '동의 여부'],
   group_code: ['group_code', '조 코드', '조코드'],
   group_name: ['group_name', '조명', '조 이름', '조'],
 };
@@ -126,8 +124,7 @@ export function guessMapping(header, fields) {
   }
   // 구글 폼 질문 제목처럼 긴 머리글: 정확히 맞는 열이 없을 때만 포함 여부로 찾는다(한 열을 두 항목에 쓰지 않음).
   const used = new Set(Object.values(m).filter(i => i >= 0));
-  const contains = { name: ['이름', '성명'], phone_full: ['전화번호', '연락처', '휴대폰', '휴대전화', '핸드폰'], division: ['소속 학부', '학부', '소속'], department: ['학과'],
-    email: ['이메일', '메일'], consent: ['개인정보', '동의'] };
+  const contains = { name: ['이름', '성명'], phone_full: ['전화번호', '연락처', '휴대폰', '휴대전화', '핸드폰'], division: ['소속 학부', '학부', '소속'], department: ['학과'] };
   for (const f of fields) {
     if (m[f] >= 0 || !contains[f]) continue;
     const i = low.findIndex((h, j) => !used.has(j) && contains[f].some(w => h.includes(w)) && !(f === 'phone_full' && h.includes('뒷자리')));
@@ -136,12 +133,15 @@ export function guessMapping(header, fields) {
   return m;
 }
 
-/** 새 신청 ID(파일에 신청 ID가 없을 때만). 한 번 읽은 파일 안에서 고정되고, 저장 후에는 그 사람의 ID가 된다. */
-/** 개인정보 활용 동의 응답: 명시적 거부(비동의·동의하지 않음·아니오)만 비공개, 그 외(동의·빈 칸)는 공개. 서버와 같은 규칙. */
-export function consentAnswer(v) {
-  const s = String(v ?? '').replace(/\s+/g, '');
-  return !/(비동의|미동의|동의하지않|동의안|거부|아니오|아니요|^no$|^n$|false)/i.test(s);
+/**
+ * 신청자 이메일은 수집하지 않는다(2026-12-24 결정, 조원 보기 미사용).
+ * 예전 양식·폼처럼 이메일·개인정보 동의 열이 있으면 읽지 않고 무시하며, 화면에 안내할 열 이름만 돌려준다.
+ */
+export function ignoredColumns(header) {
+  return header.filter(h => /(이메일|e-?mail|메일|개인정보|동의|consent)/i.test(String(h)));
 }
+
+/** 새 신청 ID(파일에 신청 ID가 없을 때만). 한 번 읽은 파일 안에서 고정되고, 저장 후에는 그 사람의 ID가 된다. */
 
 export function newRef(prefix = 'XL') {
   const b = crypto.getRandomValues(new Uint8Array(8));
@@ -173,17 +173,8 @@ export function participantRows(parsed, mapping, useFullPhone, opts = {}) {
     if (dv.error) errs.push(dv.error);
     const st = mapping.application_status >= 0 ? normStatus(get('application_status')) : (opts.defaultStatus || null);
     if (!st) errs.push('신청 상태 없음/오류(pending·confirmed·cancelled 또는 접수·참가 확정·취소로 명시)');
+    // 이메일·동의 값은 보내지 않는다(서버는 이 키가 없으면 기존 값을 그대로 둔다).
     const row = { application_ref: ref, name, phone_last4: ph.value ?? '', division: dv.name, department: dv.name, application_status: st ?? '' };
-    // 개인정보 활용 동의 열이 있으면: 명시적 거부가 아닌 행은 모두 "조원에게 이름 공개 + 이메일 인증 사용".
-    // 동의 열이 없으면 동의 정보·이메일을 보내지 않는다(기존 값 유지).
-    if (mapping.consent >= 0) {
-      row.name_public = consentAnswer(get('consent'));
-      if (row.name_public && mapping.email >= 0) {
-        const em = get('email').trim();
-        if (em && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) errs.push('이메일 형식 오류');
-        if (em) row.email = em;
-      }
-    }
     out.push(row);
     issues.push(errs);
   });

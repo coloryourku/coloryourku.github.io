@@ -144,23 +144,24 @@ test('상태 열을 지정했는데 빈 칸이면 기본 상태로 채우지 않
   assert.match(issues[0].join(), /신청 상태/);
 });
 
-test('개인정보 활용 동의 열: 거부만 비공개, 동의·빈 칸은 공개(이메일 포함), 동의 열 없으면 동의 정보 안 보냄', () => {
+test('신청자 이메일 미수집: 양식에 이메일·동의 열 없음, 예전 파일의 이메일·동의 열은 무시하고 정상 등록', () => {
+  assert.equal(CSV.PARTICIPANT_XLSX_HEADER.length, 5);
+  assert.ok(!CSV.PARTICIPANT_XLSX_HEADER.some(h => /이메일|동의/.test(h)));
   const H = ['신청 ID', '이름', '뒷자리', '학부', '상태', '이메일 주소', '개인정보 수집 및 이용에 동의하십니까?'];
   const p = { header: H, rows: [
     ['A-1', '가상일', '0001', '바이오의공학부', '접수', 'a@example.invalid', '동의합니다'],
-    ['A-2', '가상이', '0002', '바이오의공학부', '접수', 'b@example.invalid', '동의하지 않습니다'],
-    ['A-3', '가상삼', '0003', '바이오의공학부', '접수', 'c@example.invalid', ''],
-    ['A-4', '가상사', '0004', '바이오의공학부', '접수', 'not-email', '동의'],
+    ['A-2', '가상이', '0002', '바이오의공학부', '접수', 'not-email', '동의하지 않습니다'],
   ] };
-  const fields = ['application_ref', 'name', 'phone_last4', 'division', 'department', 'application_status', 'email', 'consent'];
+  const fields = ['application_ref', 'name', 'phone_last4', 'division', 'department', 'application_status'];
   const m = CSV.guessMapping(p.header, fields);
-  assert.deepEqual([m.email, m.consent], [5, 6]);
+  // 긴 머리글의 '포함' 매칭이 이메일·동의 열을 다른 항목으로 잘못 잡지 않는다
+  assert.ok(!Object.values(m).includes(5) && !Object.values(m).includes(6));
   const { rows, issues } = CSV.participantRows(p, m, false);
-  assert.deepEqual(rows.map(r => [r.name_public, r.email]), [[true, 'a@example.invalid'], [false, undefined], [true, 'c@example.invalid'], [true, 'not-email']]);
-  assert.match(issues[3].join(), /이메일 형식/);
-  const noConsent = CSV.participantRows(p, { ...m, consent: -1 }, false).rows[0];
-  assert.equal('name_public' in noConsent, false);
-  assert.equal('email' in noConsent, false);
-  for (const no of ['비동의', '미동의', '동의 안 함', '아니오', 'No']) assert.equal(CSV.consentAnswer(no), false, no);
-  for (const yes of ['동의', '예', '동의합니다', '']) assert.equal(CSV.consentAnswer(yes), true, yes);
+  assert.deepEqual(issues, [[], []]); // 이메일 형식이 틀려도 읽지 않으므로 오류 아님
+  for (const r of rows) {
+    assert.equal('email' in r, false); assert.equal('name_public' in r, false);
+    assert.ok(!JSON.stringify(r).includes('@'));
+  }
+  assert.deepEqual(CSV.ignoredColumns(H), ['이메일 주소', '개인정보 수집 및 이용에 동의하십니까?']);
+  assert.deepEqual(CSV.ignoredColumns(['신청 ID', '이름', '뒷자리']), []);
 });

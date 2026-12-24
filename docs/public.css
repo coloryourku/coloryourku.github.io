@@ -1,0 +1,42 @@
+/* ColorYourKU 공개 화면 추가 스타일: 질문하기 폼과 자동 입력 방지 위젯.
+   index.html의 기존 디자인 변수(--edge, --crimson, --ink, --r-control 등)를 그대로 사용한다. */
+.paper form select,
+.paper form textarea{display:block;width:100%;margin-top:8px;padding:12px 16px;border:1px solid var(--edge);border-radius:var(--r-control);background:#fff;color:var(--ink);font:400 var(--t-m)/24px var(--font);-webkit-appearance:none;appearance:none}
+.paper form select{height:52px;padding-block:0;background-image:linear-gradient(45deg,transparent 50%,var(--ink) 50%),linear-gradient(135deg,var(--ink) 50%,transparent 50%);background-position:calc(100% - 22px) 22px,calc(100% - 16px) 22px;background-size:6px 6px;background-repeat:no-repeat}
+.paper form textarea{min-height:132px;resize:vertical}
+.paper form select:focus,.paper form textarea:focus{outline:2px solid var(--crimson);outline-offset:-1px}
+.paper form select:disabled,.paper form textarea:disabled{background-color:#faf0ee;opacity:1}
+.paper form:has(textarea:disabled) .msg{order:-1;margin-top:0}
+.paper form .cf{margin-top:16px;min-height:0}
+.paper form .cf:empty{display:none}
+.qna>p{margin-top:8px}
+.qna h3:first-child{padding-top:0}
+.qna .res .btn{margin-top:16px}
+.qna .res>p{margin-top:12px;font-size:var(--t-s);line-height:20px;color:var(--mute);white-space:pre-line}
+.res dd.ticket{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;user-select:all;-webkit-user-select:all}
+
+/* 익명 질문 접수번호 안내·접수 완료 카드 */
+.qna>p.ticket-note{margin-top:12px;padding:12px 14px;border-radius:var(--r-control);background:var(--ku-surface-mid);font-size:var(--t-s);line-height:22px;color:var(--ink);font-weight:700;white-space:pre-line}
+.qna .ticket-card>p{margin-top:8px;font-size:var(--t-s);line-height:22px;color:var(--mute);white-space:pre-line}
+.qna .ticket-card>p.ticket-label{margin-top:16px;font-weight:700}
+.qna .ticket-card>p.ticket-code{margin-top:6px;padding:14px 6px;border:2px dashed var(--crimson);border-radius:var(--r-control);background:var(--paper);color:var(--ink);font:700 clamp(13px,4.1vw,22px)/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:0;text-align:center;white-space:normal;overflow-wrap:anywhere;word-break:break-all;user-select:all;-webkit-user-select:all}
+.qna .ticket-card>p.copy-msg{font-weight:700;color:var(--ink)}
+.qna .ticket-card>p.copy-msg:empty{display:none}
+.qna .ticket-card>p.copy-msg.fail{color:var(--crimson)}
+.qna .ticket-card .btn.line{margin-top:12px;background:transparent;color:var(--crimson);box-shadow:inset 0 0 0 1.5px var(--crimson)}
+.qna .ticket-card .btn.line:active{background:var(--ku-surface-mid)}
+.qna .ticket-card>p.ticket-warn{margin-top:12px}
+/* 같은 조 조원 보기 */
+.res.roster form{margin-top:12px}
+.res.roster form input{display:block;width:100%;height:52px;margin-top:8px;padding:0 16px;border:1px solid var(--edge);border-radius:var(--r-control);background:#fff;color:var(--ink);font:400 var(--t-m) var(--font);-webkit-appearance:none;appearance:none}
+.res.roster form input:focus{outline:2px solid var(--crimson);outline-offset:-1px}
+.res.roster form label{display:block;margin-top:12px;font-weight:700}
+.res.roster form .btn{margin-top:14px}
+.res.roster>p,.res.roster form .msg{margin-top:10px;font-size:var(--t-s);line-height:22px;color:var(--mute);white-space:pre-line;overflow-wrap:anywhere}
+.res.roster ul.members{list-style:none;margin:14px 0 0;padding:0;border-top:1px solid var(--ku-border)}
+.res.roster ul.members li{padding:12px 4px;border-bottom:1px solid var(--ku-border);font-size:var(--t-m);color:var(--ink);overflow-wrap:anywhere}
+.res.roster ul.members li.private{color:var(--mute)}
+.res.roster .me{display:inline-block;margin-left:6px;padding:2px 8px;border-radius:999px;background:var(--crimson);color:#fff;font-size:12px;font-weight:700;vertical-align:middle}
+.res.roster label.check{display:flex;gap:8px;align-items:center;margin-top:14px;font-weight:700;color:var(--ink)}
+.res.roster label.check input{width:20px;height:20px;accent-color:var(--crimson)}
+.res.result .btn.line,.res.roster .btn.line{margin-top:12px;background:transparent;color:var(--crimson);box-shadow:inset 0 0 0 1.5px var(--crimson)}

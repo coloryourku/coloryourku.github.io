@@ -1,0 +1,56 @@
+ColorYourKU v3 verification record
+(개인정보·비밀키·인증정보 없음. 모든 테스트 데이터는 가상 데이터.)
+
+[A] v3 명세 전달 시점 (원본 기록, 구현 이전)
+- Original HTML: 1 page / 4 inline JavaScript scripts passed static preflight.
+- Deliberate negative fixtures: duplicate HTML ID, missing relative path and invalid JavaScript each detected.
+- SQL static contract inspection: 9 tables, 7 restricted functions, 45 pgTAP assertions authored; file references and migration contract matched.
+- No PostgreSQL, Docker or Supabase CLI available in the execution environment at that time. SQL runtime / pgTAP assertions, CI, API, browser rendering and production deployments NOT executed.
+- GitHub organization/domain availability was unverified; no remote account or repository had been created.
+
+[B] 실제 실행한 검증 — 2026-12-23, feature/admin-supabase, 로컬 전용
+환경: macOS, Docker 29.10.2, Supabase CLI 3.8.0 (Postgres 17, Edge Runtime 1.83.0), Node 22.24.0, Deno 2.9.10, Playwright 1.66.1
+- preflight (--root ., admin 필수 모드): PASS — HTML 2, JS 8
+- CSV 유틸 단위 테스트 (node --test): 6/6 PASS
+- pgTAP (supabase test db, 빈 로컬 DB): 109/109 PASS (v3 원본 45 + 관리자 RPC 64)
+- Edge Functions deno check: PASS
+- 실제 HTTP API 테스트 (deno test, Turnstile 공식 테스트 secret): 10/10 단계 PASS
+  CORS·415·413, RLS 직접 접근 거부, 토큰 없음/위조/만료/AAL1/비관리자/비활성 거부, owner/editor 권한,
+  공지·FAQ 409·발행 반영, 명단 CSV 미리보기·원자적 등록, 신청 조회(앞자리 0, 동명이인=미일치 동일 응답, 최소 응답, 429),
+  조 편성 전체 반영(오류·stale 409·자동 비공개)·owner 발표·명단 변경 시 자동 종료, 익명 문의·접수번호·마감 후 확인,
+  마지막 owner 보호, 감사로그 개인정보 없음
+- CAPTCHA fail-closed (Turnstile 항상 실패 테스트 secret): PASS
+- 브라우저 (Playwright): 13/13 PASS — 320/390/768/1140px + WebKit iPhone 13 화면 전환·뒤로 가기·초대장 저장·
+  가로 넘침 없음, API 미구성 시 원본 동작 보존, 관리자 로그인+TOTP → 공지 → 명단 CSV → 조 편성 → 발표 →
+  참가자 조회(Turnstile 테스트 위젯) → 익명 질문/답변 → 작업 이력
+- 커밋 후보 파일 비밀키/민감 파일 검사: 발견 없음
+
+[D] 호스팅 Supabase 실행 검증 — 2026-12-23, coloryourku-production (hgcmzryqsjkjkiidfaie), 실제 신청자 0명·가상 입력만
+- migration 2개 원격 적용(db push --remote), 적용 후 상태: 테이블 9/RLS 9, 정책 3, 함수 31, SECURITY DEFINER 0,
+  anon/authenticated 함수 실행 0·쓰기 권한 0, 공개 토글 3개 OFF
+- Edge Functions 4개 배포(v3): verify_jwt 공개 3개 false / saeteo-admin true
+- 관리자 API: 토큰 없음·위조 서명·만료·형식 오류·publishable key Bearer → 모두 401, 데이터 없음
+- 공개 API 3개: 비허용 Origin·Origin 없음 403(ACAO 없음, 호스팅 게이트웨이는 '*'를 붙이지 않음), GET 405, text/plain 415,
+  큰 본문 413, 깨진 JSON 400, 응답 no-store
+- RLS(REST, publishable key): 명단·조·비공개 문의·운영진·감사·요청 제한 테이블 읽기 401, 공지 쓰기/설정 변경 401,
+  조회·요청 제한·관리자 RPC 직접 호출 401, 공개는 발행 공지·공개 FAQ·설정만, 일반 가입 signup_disabled
+- Turnstile: 위젯 site key 유효(400020 없음), 실제 Chrome에서 사람이 조회 8회 → 서버 siteverify 8회 통과
+  (요청마다 새 토큰, Cloudflare는 재사용 토큰을 거부), 가짜 토큰 403 captcha_failed, 토큰 없음 400
+  교체한 TURNSTILE_SECRET_KEY 적용 확인(secret 오류면 503이 되는 코드 경로에서 403 응답)
+- 요청 제한: 같은 이름+뒷자리 1~5회 200, 6·7회 429 (lookup:input 5/600s), 테스트 직후 신청 조회 OFF 재확인
+- 503 재현과 수정: 본문을 읽지 않고 거절한 응답이 간헐적으로 전달되지 않아 함수가 WallClockTime까지 묶이고
+  게이트웨이 503(160초)이 됨 — 수정 전 84건 중 3건 재현, 수정(http.ts discardBody) 배포 후 168건 0건,
+  배포 이후 로그 5xx·WallClockTime 종료 0건
+- 자동화(Playwright) 브라우저는 실제 Turnstile 토큰을 받지 못함 → 실제 토큰 검증은 사람이 직접 수행(우회 설정 미사용)
+- 관리자 권한(호스팅, 실제 계정 2개, 서버 로그로 확인): 비밀번호만 통과한 AAL1 토큰 → 403 mfa_required(함수 응답),
+  OTP 완료했으나 운영진 미등록 계정 → 403 forbidden, editor의 owner 전용 요청(admins.list) → 403, owner·editor 정상 사용 200
+- 관리 화면 수정: TOTP QR(SVG 원문) 미표시 수정, 로그아웃 후 이전 사용자의 owner 전용 메뉴로 시작하던 문제 수정
+
+[C] 아직 검증하지 않은 항목 (운영 오픈 전 필수)
+- 관리자 페이지에서의 운영진 초대 기능(개발 예정)과 그 초대 메일·비밀번호·OTP 흐름
+- 조 편성 CSV·발표, 익명 문의 접수/답변을 호스팅에서 가상 데이터로 실행 → 오픈 전 테스트 데이터 정리 계획 필요
+- docs/config.js production 값(별도 PR), 실제 GitHub Pages 주소(coloryourku.github.io)에서 index.html·admin.html
+- 카카오톡 등 인앱 브라우저에서 Turnstile 동작
+- 신뢰 가능한 클라이언트 IP 헤더(CLIENT_IP_HEADER) 미설정 → IP 기준 제한 미적용(입력·전역·CAPTCHA 제한만)
+- 범위 밖: xlsx 직접 업로드(CSV UTF-8만), Realtime(45초 주기 재조회로 대체)
+- 운영진 위험 승인(이름+뒷자리 약한 확인), 개인정보 안내·보존/파기 계획

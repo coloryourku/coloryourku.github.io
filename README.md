@@ -8,6 +8,14 @@
 
 > 실제 참가자 명단·CSV·엑셀·문의 원문·비밀키·DB 백업은 **절대 이 저장소에 올리지 않습니다.** (`.gitignore` + preflight로 차단)
 
+## 현재 운영 상태 (2026-12-24 정식 오픈)
+- 참가자 사이트·관리 페이지 모두 운영 Supabase(`coloryourku-production`, 단일 프로젝트)에 연결. 공개 스위치(신청 조회·조 편성 조회·질문 접수·조원 명단)는 owner가 관리 페이지에서 직접 켭니다.
+- 사용 중: 신청 정보 조회, 본인 조 편성 조회, 익명 Q&A(접수번호), 공지·FAQ, 관리자(이메일+비밀번호+Google Authenticator OTP), 신청 명단 Excel/CSV 업로드, 학부별 조 편성.
+- **보류(코드·DB는 유지, 꺼져 있음):**
+  - SMTP(메일 발송) → 같은 조 조원 명단(이메일 인증)은 `docs/config.js` `memberRoster: false`로 숨김. 초대·비밀번호 재설정 메일은 제한될 수 있음(ADMIN-MANUAL 1.1).
+  - Google Forms 직접 연동 → 서비스 계정 키를 등록하지 않음. 명단은 Excel/CSV 업로드로 등록.
+- 관련 문서: 운영진용 `ADMIN-MANUAL.md`, 전환·정리 기록 `CUTOVER-PLAN.md`, 작업 규칙 `CLAUDE.md`.
+
 ## 구조
 ```text
 docs/                 GitHub Pages 공개 폴더
@@ -46,7 +54,7 @@ supabase db reset --local && (cd tests/e2e && npx playwright test)       # 브�
 node --test tests/unit/*.test.mjs
 python3 scripts/coloryourku_preflight.py --root .
 ```
-- `http://127.0.0.1:8080/` → local 프로필(로컬 Supabase), `http://localhost:8080/` → staging 프로필, `coloryourku.github.io` → production 프로필 (`docs/config.js`).
+- `http://127.0.0.1:8080/` → local 프로필(로컬 Supabase), `coloryourku.github.io` → production 프로필 (`docs/config.js`). `localhost` staging 프로필은 정식 오픈 후 비워 두었고 운영 서버도 localhost 요청을 거부합니다(CORS).
 - `db reset`은 로컬 테스트 데이터를 지웁니다. `--linked`/`--db-url`과 함께 쓰지 않습니다.
 
 ## 운영진 사용법 (관리 페이지)
@@ -68,14 +76,30 @@ python3 scripts/coloryourku_preflight.py --root .
 
 권한: owner = 전체 + 공개 설정·전체 발표·명단 내보내기·운영진 관리·작업 이력 / editor = 공지·FAQ·문의·명단·조 편성 업로드·반영.
 
-## 배포 (사용자 승인 후, 순서 엄수)
-상세 단계는 `saeteo-admin-implementation.md` STEP 3·3A·4와 아래 "외부 서비스 설정"을 따릅니다.
-1. Supabase **staging** 프로젝트 생성 → `supabase link --project-ref <staging>` → `supabase migration list` → `supabase db push --dry-run` → 승인 후 `supabase db push`.
-2. staging Edge Function secrets 등록(대시보드) → `supabase functions deploy participant-lookup participant-roster qna-submit qna-result saeteo-admin`.
-   공개 함수 4개(participant-lookup, participant-roster, qna-submit, qna-result)는 대시보드에서도 "Verify JWT" OFF, `saeteo-admin`은 ON 확인.
-3. staging에서 실제 HTTP·MFA·CAPTCHA·CORS·429 테스트(가상 데이터) → 운영 프로젝트에 같은 절차 → `docs/config.js` production 값 입력 PR → 리뷰·CI 후 merge → Pages 반영 → smoke test.
+## 향후 수정·배포 방법 (main = 운영)
+main에 병합되면 GitHub Pages가 곧바로 운영 사이트에 반영됩니다. main 직접 커밋·force push 금지, 필수 검사 `frontend-preflight`·`local-db-regression` 통과 후 병합.
+
+**화면·문구 수정(`docs/`만 바뀌는 경우)**
+1. `git checkout main && git pull --ff-only` → `git checkout -b fix/<내용>`
+2. 수정 후 로컬 확인: `python3 -m http.server 8080 --bind 127.0.0.1 --directory docs` → `http://127.0.0.1:8080/` (휴대폰 폭 320·390px도 확인)
+3. 위 "로컬 개발·테스트" 명령 실행(preflight·unit·필요 시 e2e) → 커밋 → push → PR → CI 통과 → 리뷰 후 병합
+4. 병합 후 Actions의 "pages build and deployment" 성공과 실제 주소(새로고침 후) 확인. 되돌릴 때는 `git revert` PR.
+
+**공지·FAQ·명단·조 편성·공개 스위치** — 코드 수정 없이 관리 페이지에서 처리(ADMIN-MANUAL).
+
+**DB 구조 변경** — 기존 migration 수정 금지. `supabase/migrations/`에 날짜가 붙은 새 파일 → 로컬 `supabase db reset --local && supabase test db` → PR·CI → 운영 DB 백업 → `supabase db push --dry-run` → 승인 후 `supabase db push`. 운영 DB `reset` 금지. 프런트가 새 구조에 의존하면 DB 적용을 **먼저**, 프런트 병합을 나중에.
+
+**Edge Function 수정** — 로컬 API 테스트(`deno test -A tests/api/api.test.ts`) → PR·CI → 병합 → 승인 후 `supabase functions deploy <이름>`. `saeteo-admin`만 Verify JWT ON, 나머지 4개(participant-lookup, participant-roster, qna-submit, qna-result)는 OFF 유지. 비밀값은 대시보드 Edge Functions → Secrets에서만(저장소·채팅 금지).
+
+**운영 서버 점검** — 관리 페이지 로그인·OTP, 공개 스위치 상태, 실제 주소에서 조회(Turnstile) 동작. 외부 요청 허용 주소(`ALLOWED_ORIGINS`)는 `https://coloryourku.github.io`만.
+
+**보류 기능 재개**
+- 조원 명단: 아래 "같은 조 조원 보기"의 SMTP 설정 → 실제 메일 수신 시험 → `docs/config.js` production `memberRoster: true` PR → 병합 → owner가 조 편성 발표 후 "조원 명단 공개 켜기".
+- Google Forms: 아래 "Google Forms 연동 설정"의 서비스 계정 키를 Supabase secret으로 등록(무료) → 관리 페이지에서 폼 연결·질문 매핑 → 가상 응답으로 미리보기 확인 후 사용.
 
 ## Google Forms 연동 설정 (owner, 1회)
+> **2026-12-24 현재 보류.** 키를 등록하지 않았으므로 관리 페이지의 Google Forms 가져오기는 "연동 키가 설정되지 않았습니다"라고 표시되고 다른 기능에는 영향이 없습니다. 명단은 Excel/CSV로 등록합니다. 재개 시 아래 순서를 따릅니다.
+
 Supabase가 최종 명단의 기준이고, Google Forms는 응답을 읽어 오는 곳일 뿐입니다. 폼·응답 시트를 "링크가 있는 모든 사용자"로 공개하지 않습니다. 비용이 드는 설정은 없습니다(Forms API는 무료, 결제 계정 연결 불필요).
 1. https://console.cloud.google.com 에서 새 프로젝트를 만듭니다(예: `coloryourku-forms`). 학교·회사 Google Workspace 계정은 조직 정책으로 서비스 계정 키 만들기가 막혀 있을 수 있으니 행사용 개인 Google 계정을 권장합니다.
 2. "API 및 서비스 → 라이브러리"에서 **Google Forms API**를 찾아 "사용"을 누릅니다.

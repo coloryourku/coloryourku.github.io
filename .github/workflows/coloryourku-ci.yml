@@ -64,7 +64,9 @@ jobs:
         run: |
           scripts/make-local-env.sh
           nohup supabase functions serve --env-file supabase/functions/.env > /tmp/functions.log 2>&1 &
-          for i in $(seq 1 60); do grep -q 'saeteo-admin' /tmp/functions.log && break; sleep 2; done
+          # 실제 HTTP 응답이 올 때까지 대기(로그 문자열만 보면 이전 런타임이 내려가는 중일 때 503으로 시험이 시작됨)
+          ready() { for i in $(seq 1 90); do c=$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: http://127.0.0.1:8080' -H 'Access-Control-Request-Method: POST' http://127.0.0.1:54321/functions/v1/participant-lookup || true); case "$c" in 204|200|403) echo "functions ready ($c)"; return 0;; esac; sleep 2; done; echo "functions not ready"; tail -40 "$1"; return 1; }
+          ready /tmp/functions.log
       - name: HTTP API tests (auth/MFA/RLS/CORS/409/429/CSV, synthetic data)
         run: |
           supabase db reset --local
@@ -72,10 +74,14 @@ jobs:
       - name: CAPTCHA fail-closed test (Turnstile always-fail test secret)
         run: |
           pkill -f 'supabase functions serve' || true
+          # 이전 edge runtime 컨테이너가 완전히 내려간 뒤 새로 띄운다
+          for i in $(seq 1 30); do docker ps --format '{{.Names}}' | grep -q '^supabase_edge_runtime_' || break; sleep 2; done
           sed 's/^TURNSTILE_SECRET_KEY=.*/TURNSTILE_SECRET_KEY=2x0000000000000000000000000000000AA/' supabase/functions/.env > /tmp/fail.env
           nohup supabase functions serve --env-file /tmp/fail.env > /tmp/functions-fail.log 2>&1 &
-          for i in $(seq 1 60); do grep -q 'saeteo-admin' /tmp/functions-fail.log && break; sleep 2; done
-          CAPTCHA_PHASE=fail deno test -A tests/api/api.test.ts
+          # 실제 HTTP 응답이 올 때까지 대기(로그 문자열만 보면 이전 런타임이 내려가는 중일 때 503으로 시험이 시작됨)
+          ready() { for i in $(seq 1 90); do c=$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: http://127.0.0.1:8080' -H 'Access-Control-Request-Method: POST' http://127.0.0.1:54321/functions/v1/participant-lookup || true); case "$c" in 204|200|403) echo "functions ready ($c)"; return 0;; esac; sleep 2; done; echo "functions not ready"; tail -40 "$1"; return 1; }
+          ready /tmp/functions-fail.log
+          CAPTCHA_PHASE=fail deno test -A tests/api/api.test.ts || { tail -60 /tmp/functions-fail.log; exit 1; }
       - name: Stop local stack
         if: always()
         run: supabase stop --no-backup

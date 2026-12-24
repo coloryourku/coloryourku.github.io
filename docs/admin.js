@@ -143,7 +143,7 @@ function renderLogin(msg) {
     if (!email.value.trim()) { err.textContent = '이메일을 먼저 입력해 주세요.'; return; }
     try { await authFetch('/recover?redirect_to=' + encodeURIComponent(location.origin + location.pathname), { method: 'POST', body: { email: email.value.trim() } }); } catch { /* 존재 여부 비노출 */ }
     err.textContent = '';
-    toast('계정이 있다면 재설정 메일이 발송됩니다.');
+    toast('계정이 있다면 재설정 메일이 발송됩니다. 메일이 오지 않으면 owner에게 문의해 주세요.');
   }), 'link');
   pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit.click(); });
   main.replaceChildren(el('section', { class: 'card narrow' },
@@ -930,11 +930,14 @@ async function groups() {
     pending(ev.target, () => api('groups.rosterSet', { enabled: on }).then(() => { toast(on ? '조원 명단 공개를 켰습니다.' : '조원 명단 공개를 껐습니다.'); reload(); }, e => showError(e, reload)));
   }, st.group_roster_enabled ? 'btn danger' : 'btn sub');
   rosterBtn.disabled = !st.group_lookup_enabled && !st.group_roster_enabled;
+  // 이메일 인증 조원 명단은 SMTP 설정 전까지 보류(config.js memberRoster). 이미 켜져 있다면 끄기는 계속 가능.
+  const rosterAvail = C.memberRoster === true || st.group_roster_enabled;
   const finalCard = el('section', { class: 'card', 'aria-label': '최종 검수 및 전체 발표' },
     el('h2', { text: '최종 검수 및 전체 발표' }),
     el('ul', { class: 'checks' }, checks.map(([txt, okv]) => el('li', { class: okv ? 'ok' : 'err', text: (okv ? '✓ ' : '✗ ') + txt }))),
-    el('p', { class: 'note', text: `조 편성 조회: ${st.group_lookup_enabled ? '공개 중' : '비공개'} · 조원 명단: ${st.group_roster_enabled ? '공개 중(이메일 인증)' : '비공개'} · 전체 revision ${st.group_revision}\n조원 명단은 조 편성 발표 뒤에만 켤 수 있고, 발표가 닫히면(명단 변경 포함) 자동으로 꺼집니다.` }),
-    el('div', { class: 'btns' }, owner ? publish : null, owner && st.group_lookup_enabled ? hide : null, owner ? rosterBtn : null,
+    el('p', { class: 'note', text: `조 편성 조회: ${st.group_lookup_enabled ? '공개 중' : '비공개'} · 조원 명단: ${st.group_roster_enabled ? '공개 중(이메일 인증)' : C.memberRoster === true ? '비공개' : '사용 안 함(운영진 별도 안내)'} · 전체 revision ${st.group_revision}\n` +
+      (C.memberRoster === true ? '조원 명단은 조 편성 발표 뒤에만 켤 수 있고, 발표가 닫히면(명단 변경 포함) 자동으로 꺼집니다.' : '참가자 이메일 인증(메일 발송) 설정 전이라 조원 명단 조회 기능은 꺼 두었습니다. 조원 명단은 운영진이 별도로 안내해 주세요.') }),
+    el('div', { class: 'btns' }, owner ? publish : null, owner && st.group_lookup_enabled ? hide : null, owner && rosterAvail ? rosterBtn : null,
       owner ? btn('전체 학부 양식 다운로드(owner)', ev => pending(ev.target, () => downloadTemplate(null)), 'btn sub') : null),
     el('details', null, el('summary', { text: '전체 학부 CSV 한 번에 반영(기존 방식)' }),
       el('p', { class: 'note', text: '4개 학부 확정자 전원이 들어 있는 CSV 하나로 모든 학부를 한 번에 교체합니다. 각 행의 학부는 신청 명단의 학부를 따릅니다.' }),
@@ -1067,7 +1070,7 @@ async function admins() {
   view.replaceChildren(
     el('section', { class: 'card', 'aria-label': '운영진 초대' },
       el('h2', { text: '운영진 초대' }),
-      el('p', { class: 'note', text: '이메일로 초대 메일을 보냅니다. 받는 사람은 메일의 링크로 비밀번호를 정하고, 처음 로그인할 때 OTP 앱을 등록한 뒤 사용할 수 있습니다.\n이미 운영진이거나 이미 가입된 계정은 덮어쓰지 않습니다. 공개 회원가입은 계속 꺼져 있습니다.' }),
+      el('p', { class: 'note', text: '이메일로 초대 메일을 보냅니다. 받는 사람은 메일의 링크로 비밀번호를 정하고, 처음 로그인할 때 OTP 앱을 등록한 뒤 사용할 수 있습니다.\n현재 메일 발송(SMTP)을 따로 설정하지 않아 초대·비밀번호 재설정 메일이 늦거나 오지 않을 수 있습니다. 이때는 관리자 매뉴얼의 "메일이 오지 않을 때"를 따라 주세요.\n이미 운영진이거나 이미 가입된 계정은 덮어쓰지 않습니다. 공개 회원가입은 계속 꺼져 있습니다.' }),
       el('div', { class: 'row' }, field('이메일', iEmail), field('운영진 이름', iName), field('역할', iRole), el('div', { class: 'shrink' }, invite)),
       iGuard.wrap, iMsg),
     el('section', { class: 'card', 'aria-label': '운영진 계정' },
